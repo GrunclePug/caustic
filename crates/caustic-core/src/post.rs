@@ -239,7 +239,8 @@ pub fn write_rgba8_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Res
 }
 
 /// Atomically replace `path` with `bytes` (unique temp sibling, `sync_all`, rename,
-/// parent directory sync). Creates missing parent directories.
+/// parent directory sync). Creates missing parent directories. A new file gets the
+/// umask-filtered default mode; a replaced file keeps its mode.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = match path.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
@@ -247,8 +248,25 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     };
     std::fs::create_dir_all(parent)
         .with_context(|| format!("create directory {}", parent.display()))?;
-    let tmp = tempfile::NamedTempFile::new_in(parent)
+    // Open the directory first so a failure here leaves `path` untouched.
+    let dir = File::open(parent).with_context(|| format!("open directory {}", parent.display()))?;
+
+    // A new file gets the usual umask-filtered mode instead of tempfile's private 0600.
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        builder.permissions(std::fs::Permissions::from_mode(0o666));
+    }
+    let tmp = builder
+        .tempfile_in(parent)
         .with_context(|| format!("create temporary file in {}", parent.display()))?;
+    // A replaced file keeps its existing mode.
+    if let Ok(meta) = std::fs::metadata(path) {
+        tmp.as_file()
+            .set_permissions(meta.permissions())
+            .with_context(|| format!("copy permissions of {}", path.display()))?;
+    }
     tmp.as_file()
         .write_all(bytes)
         .with_context(|| format!("write {}", tmp.path().display()))?;
@@ -257,8 +275,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         .with_context(|| format!("sync {}", tmp.path().display()))?;
     tmp.persist(path)
         .with_context(|| format!("rename temporary file to {}", path.display()))?;
-    File::open(parent)
-        .and_then(|dir| dir.sync_all())
+    dir.sync_all()
         .with_context(|| format!("sync directory {}", parent.display()))?;
     Ok(())
 }
@@ -355,5 +372,25 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert_eq!(entries, vec![std::ffi::OsString::from("out.png")]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn write_atomic_keeps_default_and_existing_modes() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("out.txt");
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+        // Compare against a file created the ordinary way under the same umask.
+        let plain = dir.path().join("plain.txt");
+        std::fs::write(&plain, b"x").unwrap();
+        write_atomic(&path, b"first").unwrap();
+        assert_eq!(mode(&path), mode(&plain));
+
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        write_atomic(&path, b"second").unwrap();
+        assert_eq!(mode(&path), 0o640);
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
     }
 }

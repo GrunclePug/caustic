@@ -12,7 +12,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail};
 use egui::{Pos2, Rect, Vec2};
 
-use caustic_core::gpu::GpuContext;
+use caustic_core::gpu::{GpuContext, block_on};
 use caustic_core::post::{readback_rgba8_texture, write_atomic, write_rgba8_png};
 
 use super::{StudioApp, StudioConfig, apply_minimal_theme};
@@ -61,6 +61,14 @@ pub fn run_studio_headless(
         gpu.adapter_info.device_type,
         gpu.adapter_info.driver_info
     );
+    let max_side = gpu.device.limits().max_texture_dimension_2d;
+    if width > max_side || height > max_side {
+        bail!("headless size {width}x{height} exceeds the adapter's {max_side} px texture limit");
+    }
+    // Per-pixel simulation buffers can still exceed buffer limits below the texture limit;
+    // capture those validation and allocation errors instead of letting wgpu panic.
+    let oom_scope = gpu.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let validation_scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
 
     // Only differences between clock readings matter, so any base instant gives the
     // same simulation; every later reading is base + n * FRAME_DT.
@@ -85,6 +93,12 @@ pub fn run_studio_headless(
         view_formats: &[],
     });
     let view = target.create_view(&wgpu::TextureViewDescriptor::default());
+    if let Some(err) = block_on(validation_scope.pop()) {
+        bail!("allocate {width}x{height} headless studio: {err}");
+    }
+    if let Some(err) = block_on(oom_scope.pop()) {
+        bail!("allocate {width}x{height} headless studio: {err}");
+    }
     app.gfx = Some(gfx);
 
     let mut stats = UiStats::default();
