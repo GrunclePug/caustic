@@ -82,17 +82,61 @@ fn photon_studio_headless_is_deterministic() {
             "prism",
             "--photons",
             "20000",
+            "--exposure",
+            "1.239",
             "--width",
             "400",
             "--height",
             "260",
             "--frames",
-            "4",
+            "24",
         ],
         400,
         260,
         "mode: Dispersive Prism [prism]\n",
     );
+}
+
+#[test]
+fn photon_edit_debounce_uses_synthetic_clock() {
+    // The first-frame exposure edit holds the interactive (lean) mode for 120 ms, which
+    // is 8 synthetic frames; the remaining 16 of 24 frames then accumulate.
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let state = run_headless(
+        &[
+            "photons",
+            "view",
+            "--scene",
+            "prism",
+            "--photons",
+            "20000",
+            "--exposure",
+            "1.239",
+            "--width",
+            "200",
+            "--height",
+            "130",
+            "--frames",
+            "24",
+        ],
+        dir.path(),
+    );
+    assert!(state.contains("interactive_drag: false"), "{state}");
+    assert!(state.contains("photon_accum_frames: 16\n"), "{state}");
+}
+
+#[test]
+fn headless_rejects_oversized_target() {
+    let dir = tempfile::tempdir().expect("create temp dir");
+    let out = Command::new(env!("CARGO_BIN_EXE_caustic"))
+        .args(["--software", "view", "--width", "100000", "--height", "1"])
+        .args(["--frames", "1", "--headless"])
+        .arg(dir.path())
+        .output()
+        .expect("spawn caustic");
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("texture limit"), "{stderr}");
 }
 
 #[test]

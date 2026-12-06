@@ -475,7 +475,17 @@ impl StudioApp {
             }
         }
         if interactive {
-            self.photon_last_edit = wall_now();
+            self.photon_last_edit = self.clock_now();
+        }
+    }
+
+    /// Current clock reading: the wall clock for the window, the frame's synthetic
+    /// fixed-step clock when rendering headless (keeps headless runs deterministic).
+    fn clock_now(&self) -> Instant {
+        if self.gfx.as_ref().is_some_and(|g| g.win.is_none()) {
+            self.frame_now
+        } else {
+            wall_now()
         }
     }
 
@@ -572,12 +582,12 @@ impl StudioApp {
             Ok(()) => {
                 let msg = format!("Saved {}", path.display());
                 log::info!("{msg}");
-                self.status_toast = Some((msg, wall_now()));
+                self.status_toast = Some((msg, self.clock_now()));
             }
             Err(err) => {
                 let msg = format!("Screenshot failed: {err}");
                 log::error!("{msg}");
-                self.status_toast = Some((msg, wall_now()));
+                self.status_toast = Some((msg, self.clock_now()));
             }
         }
     }
