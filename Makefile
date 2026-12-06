@@ -1,6 +1,6 @@
 include config.mk
 
-.PHONY: all build run test fmt lint clean sweep install uninstall bench photons-bench render
+.PHONY: all build run test fmt fmt-check lint ci clean sweep install uninstall bench photons-bench render
 
 all: build
 
@@ -11,14 +11,20 @@ run: sweep
 	$(CARGO) run -- $(ARGS)
 
 test: sweep
-	$(CARGO) test --workspace --all-targets
-	$(CARGO) test --workspace --doc
+	$(CARGO) test --workspace --all-targets --locked
+	$(CARGO) test --workspace --doc --locked
 
 fmt:
 	$(CARGO) fmt --all
 
+fmt-check:
+	$(CARGO) fmt --all --check
+
 lint: sweep
 	$(CARGO) clippy --workspace --all-targets --locked -- -D warnings
+
+# Everything CI runs: formatting, lints, and tests (GPU tests need lavapipe).
+ci: fmt-check lint test
 
 # Run the headless GPU benchmark gate on the active Vulkan adapter.
 bench: sweep

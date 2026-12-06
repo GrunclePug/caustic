@@ -62,7 +62,7 @@ fn srgb_to_linear_lut() -> [f32; 256] {
         *slot = if c <= 0.04045 {
             c / 12.92
         } else {
-            ((c + 0.055) / 1.055).powf(2.4)
+            libm::powf((c + 0.055) / 1.055, 2.4)
         };
     }
     lut
@@ -74,7 +74,7 @@ fn linear_to_srgb_u8(x: f32) -> u8 {
     let s = if c <= 0.0031308 {
         c * 12.92
     } else {
-        1.055 * c.powf(1.0 / 2.4) - 0.055
+        1.055 * libm::powf(c, 1.0 / 2.4) - 0.055
     };
     (s * 255.0 + 0.5) as u8
 }

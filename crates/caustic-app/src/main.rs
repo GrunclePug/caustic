@@ -24,7 +24,7 @@ use caustic_photons::solar::{
     BODY_URANUS, BODY_VENUS, SolarFocus, SolarScale,
 };
 
-use crate::studio::{StudioConfig, StudioMode, run_studio};
+use crate::studio::{StudioConfig, StudioMode, run_studio, run_studio_headless};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -328,6 +328,19 @@ impl PhotonArgs {
     }
 }
 
+/// Offscreen Studio rendering in place of the window (`view` and `photons view`).
+#[derive(Debug, Clone, Args)]
+struct HeadlessArgs {
+    /// Render the Studio offscreen instead of opening a window, writing `studio.png` and
+    /// `studio-state.txt` into DIR.
+    #[arg(long, value_name = "DIR")]
+    headless: Option<PathBuf>,
+
+    /// Number of Studio frames to step before capturing (with `--headless`).
+    #[arg(long, default_value_t = 8, requires = "headless")]
+    frames: u32,
+}
+
 #[derive(Debug, Subcommand)]
 enum PhotonCommand {
     /// Launch the interactive real-time forward photon viewer.
@@ -340,6 +353,8 @@ enum PhotonCommand {
         /// Initial window height in pixels.
         #[arg(long, default_value_t = 720)]
         height: u32,
+        #[command(flatten)]
+        headless: HeadlessArgs,
     },
     /// Step the forward photon simulation headlessly and write a PNG screenshot.
     Render {
@@ -386,6 +401,8 @@ enum Command {
         /// Initial window height in pixels.
         #[arg(long, default_value_t = 720)]
         height: u32,
+        #[command(flatten)]
+        headless: HeadlessArgs,
     },
     /// Render a single deterministic Kerr black hole frame headlessly to PNG.
     Render {
@@ -510,6 +527,10 @@ fn angle_wrap(a: f64, b: f64) -> f64 {
     (a - b + std::f64::consts::PI).rem_euclid(std::f64::consts::TAU) - std::f64::consts::PI
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "wall-clock timing printed by the verify report"
+)]
 fn run_verify_view(
     gpu: &GpuContext,
     label: &str,
@@ -670,6 +691,17 @@ fn run_verify_view(
     Ok(())
 }
 
+/// Open the Studio window, or render it offscreen when `--headless` is given.
+fn launch_studio(cfg: StudioConfig, headless: &HeadlessArgs) -> Result<()> {
+    let Some(dir) = &headless.headless else {
+        return run_studio(cfg);
+    };
+    let out = run_studio_headless(cfg, headless.frames, dir)?;
+    println!("Saved {}", out.png.display());
+    println!("Saved {}", out.state.display());
+    Ok(())
+}
+
 fn main() -> Result<()> {
     env_logger::init();
     let cli = Cli::parse();
@@ -696,19 +728,23 @@ fn main() -> Result<()> {
             scene,
             width,
             height,
+            headless,
         } => {
             let (camera, params, settings) = scene.to_parts()?;
-            run_studio(StudioConfig {
-                initial_mode: StudioMode::BlackHole3D,
-                camera,
-                bh_params: params,
-                bh_settings: settings,
-                photon_scene: PhotonScene::preset(PhotonSceneId::Prism),
-                photon_settings: PhotonSettings::default(),
-                width,
-                height,
-                force_fallback: cli.software,
-            })
+            launch_studio(
+                StudioConfig {
+                    initial_mode: StudioMode::BlackHole3D,
+                    camera,
+                    bh_params: params,
+                    bh_settings: settings,
+                    photon_scene: PhotonScene::preset(PhotonSceneId::Prism),
+                    photon_settings: PhotonSettings::default(),
+                    width,
+                    height,
+                    force_fallback: cli.software,
+                },
+                &headless,
+            )
         }
         Command::Render {
             scene,
@@ -842,21 +878,25 @@ fn main() -> Result<()> {
                 args,
                 width,
                 height,
+                headless,
             } => {
                 let (scene, settings) =
                     args.to_parts(f64::from(width.max(1)) / f64::from(height.max(1)));
                 let initial_mode = StudioMode::Photons(scene.id);
-                run_studio(StudioConfig {
-                    initial_mode,
-                    camera: Camera::default(),
-                    bh_params: KerrParams::new(0.95, 16.0, 1000.0),
-                    bh_settings: RenderSettings::default(),
-                    photon_scene: scene,
-                    photon_settings: settings,
-                    width,
-                    height,
-                    force_fallback: cli.software,
-                })
+                launch_studio(
+                    StudioConfig {
+                        initial_mode,
+                        camera: Camera::default(),
+                        bh_params: KerrParams::new(0.95, 16.0, 1000.0),
+                        bh_settings: RenderSettings::default(),
+                        photon_scene: scene,
+                        photon_settings: settings,
+                        width,
+                        height,
+                        force_fallback: cli.software,
+                    },
+                    &headless,
+                )
             }
             PhotonCommand::Render {
                 args,

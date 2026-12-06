@@ -14,7 +14,8 @@ workspace = true
 anyhow.workspace = true
 bytemuck.workspace = true
 caustic-core.workspace = true
-glam.workspace = true
+glam = { workspace = true, features = ["libm"] }
+libm.workspace = true
 png.workspace = true
 wgpu.workspace = true
 zune-jpeg.workspace = true

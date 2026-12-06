@@ -257,6 +257,14 @@ pub struct GpuEmitter {
     pub info: [u32; 4],
 }
 
+// Layout must match the WGSL struct byte for byte.
+const _: () = {
+    assert!(std::mem::size_of::<GpuEmitter>() == 48);
+    assert!(std::mem::offset_of!(GpuEmitter, geom) == 0);
+    assert!(std::mem::offset_of!(GpuEmitter, spec) == 16);
+    assert!(std::mem::offset_of!(GpuEmitter, info) == 32);
+};
+
 /// Real dispersive optical glass / medium presets with Cauchy `(A, B)` parameters (`um^2`).
 ///
 /// `Water`, `CrownBk7`, `FlintSf11`, and `Diamond` match published refractive dispersion;
@@ -409,8 +417,8 @@ impl OpticalElement {
     pub fn handle_pos(&self) -> [f32; 2] {
         match self.kind {
             ElementKind::CurvedMirror { radius, .. } => [
-                self.pos[0] + radius * self.angle.cos(),
-                self.pos[1] + radius * self.angle.sin(),
+                self.pos[0] + radius * libm::cosf(self.angle),
+                self.pos[1] + radius * libm::sinf(self.angle),
             ],
             _ => self.pos,
         }
@@ -421,8 +429,8 @@ impl OpticalElement {
         match self.kind {
             ElementKind::CurvedMirror { radius, .. } => {
                 self.pos = [
-                    new_handle[0] - radius * self.angle.cos(),
-                    new_handle[1] - radius * self.angle.sin(),
+                    new_handle[0] - radius * libm::cosf(self.angle),
+                    new_handle[1] - radius * libm::sinf(self.angle),
                 ];
             }
             _ => self.pos = new_handle,
@@ -450,6 +458,14 @@ pub struct OptSegment {
     pub meta: [u32; 4],
 }
 
+// Layout must match the WGSL struct byte for byte.
+const _: () = {
+    assert!(std::mem::size_of::<OptSegment>() == 48);
+    assert!(std::mem::offset_of!(OptSegment, endpoints) == 0);
+    assert!(std::mem::offset_of!(OptSegment, material) == 16);
+    assert!(std::mem::offset_of!(OptSegment, meta) == 32);
+};
+
 /// 2D circular arc / lens / planet / atmosphere surface (`64 bytes`, matches WGSL `struct OptCircle`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -463,6 +479,15 @@ pub struct OptCircle {
     /// `x = mat_kind`, `y = invert_normal` (1 for inward-facing cavity mirror), `zw = reserved`.
     pub meta: [u32; 4],
 }
+
+// Layout must match the WGSL struct byte for byte.
+const _: () = {
+    assert!(std::mem::size_of::<OptCircle>() == 64);
+    assert!(std::mem::offset_of!(OptCircle, geom) == 0);
+    assert!(std::mem::offset_of!(OptCircle, clip_arc) == 16);
+    assert!(std::mem::offset_of!(OptCircle, material) == 32);
+    assert!(std::mem::offset_of!(OptCircle, meta) == 48);
+};
 
 /// Complete scene state driving both GPU shaders and interactive controls.
 #[derive(Debug, Clone)]
@@ -558,7 +583,8 @@ impl PhotonScene {
     pub fn hit_test_emitter(&self, world: [f32; 2], pick_margin: f32) -> Option<usize> {
         let mut best: Option<(usize, f32)> = None;
         for (i, em) in self.emitters.iter().enumerate() {
-            let d = ((world[0] - em.pos[0]).powi(2) + (world[1] - em.pos[1]).powi(2)).sqrt();
+            let d = (libm::powf(world[0] - em.pos[0], 2.0) + libm::powf(world[1] - em.pos[1], 2.0))
+                .sqrt();
             let r = match em.kind {
                 EmitterKind::Disk => em.spread.max(pick_margin),
                 _ => pick_margin,
@@ -642,7 +668,10 @@ impl PhotonScene {
                     .rem_euclid(std::f32::consts::TAU);
                 let p = *orbit_phase;
                 let r = *orbit_radius;
-                self.elements[i].pos = [sun_pos[0] + r * p.cos(), sun_pos[1] + r * p.sin()];
+                self.elements[i].pos = [
+                    sun_pos[0] + r * libm::cosf(p),
+                    sun_pos[1] + r * libm::sinf(p),
+                ];
                 moved = true;
             }
         }
@@ -670,7 +699,8 @@ impl PhotonScene {
                     .rem_euclid(std::f32::consts::TAU);
                 let p = *orbit_phase;
                 let r = *orbit_radius;
-                self.elements[i].pos = [center[0] + r * p.cos(), center[1] + r * p.sin()];
+                self.elements[i].pos =
+                    [center[0] + r * libm::cosf(p), center[1] + r * libm::sinf(p)];
                 moved = true;
             }
         }
@@ -746,8 +776,8 @@ impl PhotonScene {
 
         for el in &self.elements {
             let (ca, cb) = el.material.cauchy(disp);
-            let ca_cos = el.angle.cos();
-            let ca_sin = el.angle.sin();
+            let ca_cos = libm::cosf(el.angle);
+            let ca_sin = libm::sinf(el.angle);
             let rot = |lx: f32, ly: f32| -> [f32; 2] {
                 [
                     el.pos[0] + lx * ca_cos - ly * ca_sin,
@@ -802,7 +832,7 @@ impl PhotonScene {
                 } => {
                     self.circles.push(OptCircle {
                         geom: [el.pos[0], el.pos[1], radius, 0.0],
-                        clip_arc: [0.0, 0.0, arc_half_angle.cos(), el.angle],
+                        clip_arc: [0.0, 0.0, libm::cosf(arc_half_angle), el.angle],
                         material: [1.0, 0.0, 0.0, 0.0],
                         meta: [MAT_MIRROR, 1, 0, 0],
                     });
@@ -937,7 +967,7 @@ impl PhotonScene {
                     "Concave Mirror",
                     ElementKind::CurvedMirror {
                         radius: 4.4,
-                        arc_half_angle: 0.82_f32.acos(),
+                        arc_half_angle: libm::acosf(0.82_f32),
                     },
                     [2.2, -0.4],
                     -0.22,
@@ -960,7 +990,7 @@ impl PhotonScene {
                     "Cavity Mirror",
                     ElementKind::CurvedMirror {
                         radius: 3.8,
-                        arc_half_angle: (-0.25_f32).acos(),
+                        arc_half_angle: libm::acosf(-0.25_f32),
                     },
                     [0.0, 0.0],
                     0.0,
@@ -1135,8 +1165,8 @@ fn dist_point_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
 fn distance_to_element(el: &OpticalElement, world: [f32; 2]) -> f32 {
     let dx = world[0] - el.pos[0];
     let dy = world[1] - el.pos[1];
-    let c = el.angle.cos();
-    let s = el.angle.sin();
+    let c = libm::cosf(el.angle);
+    let s = libm::sinf(el.angle);
     let lx = dx * c + dy * s;
     let ly = -dx * s + dy * c;
 
@@ -1159,8 +1189,8 @@ fn distance_to_element(el: &OpticalElement, world: [f32; 2]) -> f32 {
             radius,
             half_offset,
         } => {
-            let d1 = ((lx - half_offset).powi(2) + ly * ly).sqrt() - radius;
-            let d2 = ((lx + half_offset).powi(2) + ly * ly).sqrt() - radius;
+            let d1 = (libm::powf(lx - half_offset, 2.0) + ly * ly).sqrt() - radius;
+            let d2 = (libm::powf(lx + half_offset, 2.0) + ly * ly).sqrt() - radius;
             d1.max(d2).max(0.0)
         }
         ElementKind::FlatMirror { half_len }
@@ -1174,14 +1204,17 @@ fn distance_to_element(el: &OpticalElement, world: [f32; 2]) -> f32 {
             arc_half_angle,
         } => {
             let r = (lx * lx + ly * ly).sqrt();
-            let ang = ly.atan2(lx).abs();
+            let ang = libm::atan2f(ly, lx).abs();
             if ang <= arc_half_angle {
                 (r - radius).abs()
             } else {
-                let e0 = [radius * arc_half_angle.cos(), radius * arc_half_angle.sin()];
+                let e0 = [
+                    radius * libm::cosf(arc_half_angle),
+                    radius * libm::sinf(arc_half_angle),
+                ];
                 let e1 = [e0[0], -e0[1]];
-                let d0 = ((lx - e0[0]).powi(2) + (ly - e0[1]).powi(2)).sqrt();
-                let d1 = ((lx - e1[0]).powi(2) + (ly - e1[1]).powi(2)).sqrt();
+                let d0 = (libm::powf(lx - e0[0], 2.0) + libm::powf(ly - e0[1], 2.0)).sqrt();
+                let d1 = (libm::powf(lx - e1[0], 2.0) + libm::powf(ly - e1[1], 2.0)).sqrt();
                 d0.min(d1)
             }
         }

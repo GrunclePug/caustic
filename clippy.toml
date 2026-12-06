@@ -1,0 +1,15 @@
+# Workspace-wide clippy configuration. Simulation crates (caustic-blackhole,
+# caustic-photons) carry their own clippy.toml with the same rules plus the
+# float transcendental bans; clippy reads only the nearest file.
+allow-unwrap-in-tests = true
+
+disallowed-types = [
+    { path = "std::collections::HashMap", reason = "iteration order is randomized; use BTreeMap or Vec" },
+    { path = "std::collections::HashSet", reason = "iteration order is randomized; use BTreeSet or Vec" },
+]
+
+disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "wall-clock reads break determinism; expect it only for window or benchmark timing" },
+    { path = "std::time::Instant::elapsed", reason = "wall-clock reads break determinism; expect it only for window or benchmark timing" },
+    { path = "std::time::SystemTime::now", reason = "wall-clock reads break determinism" },
+]

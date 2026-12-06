@@ -39,6 +39,7 @@ GPU-accelerated photon playground and general-relativistic physics studio in pur
 * **Exact rotating Kerr geodesics (3D & 2D)**: Traces 3D Outgoing Kerr-Schild geodesics with a Page-Thorne (1974) accretion disk and 2D forward Ingoing Kerr-Schild photon wavefronts with Shapiro delay and frame-dragging asymmetry across `a in [-0.998, +0.998]`.
 * **High-FPS stochastic strided spectral splatting**: Accumulates strictly non-negative fixed-point CIE 1931 XYZ with unbiased strided arc-length splatting, smooth temporal EMA for animated orbits, and automatic idle convergence.
 * **Independent verification**: Tests GPU black hole outputs against a CPU `f64` Boyer-Lindquist DOPRI5 oracle, alongside unit tests for NASA radii/Kepler's Third Law/eclipse geometry, Fresnel/prism refraction, Planck/Rayleigh physics, GRIN lensing, and headless `lavapipe` determinism.
+* **Deterministic simulation crates**: `clippy.toml` bans hash maps, wall-clock reads, and platform float transcendentals in `caustic-blackhole` and `caustic-photons`, which use `libm` instead.
 * **Pure safe Rust**: Compiles with `unsafe_code = "forbid"`, embedded WGSL shaders, and no C/C++ build toolchain.
 
 ## Installation
@@ -47,7 +48,7 @@ GPU-accelerated photon playground and general-relativistic physics studio in pur
 
 * Rust `1.100` or newer (edition 2024)
 * GNU Make
-* A Vulkan 1.2+ driver (NVIDIA, AMD, Intel, or Mesa `lavapipe` for software headless verification)
+* A Vulkan 1.2+ driver (NVIDIA, AMD, Intel, or Mesa `lavapipe` for software headless verification; `make test` requires `lavapipe`)
 
 ### Build
 
@@ -90,7 +91,12 @@ caustic photons bench --scene solar-system --solar-focus lunar-eclipse --width 1
 caustic render --spin 0.998 --radius 20 --inclination 82 --output kerr.png
 caustic bench --spin 0.998
 caustic verify --width 512 --height 512
+
+caustic --software photons view --scene prism --width 640 --height 400 --headless out/
+caustic --software view --width 640 --height 400 --headless out/ --frames 4
 ```
+
+`--headless DIR` renders the full studio (simulation plus UI overlay) offscreen on a fixed 60 Hz clock instead of opening a window, and writes `studio.png` and a deterministic `studio-state.txt` into `DIR`. Identical runs on the same adapter produce byte-identical state dumps.
 
 ### Interactive controls
 
@@ -128,7 +134,9 @@ caustic verify --width 512 --height 512
 | `--strength` | `1.0` | GRIN refractive field strength multiplier |
 | `--exposure` | `1.0` | Radiance exposure multiplier |
 | `--seed` | `42` | Deterministic PRNG seed |
-| `--software` | `false` | Force software Vulkan adapter (`lavapipe`) |
+| `--software` | `false` | Force the Mesa `lavapipe` (`llvmpipe`) software Vulkan adapter; fails if it is not installed |
+| `--headless` | unset | `view` / `photons view`: render the studio offscreen into this directory instead of opening a window |
+| `--frames` | `8` | With `--headless`: studio frames to step before capturing |
 
 ## Development
 
@@ -137,6 +145,8 @@ make run
 make test
 make lint
 make fmt
+make fmt-check
+make ci
 make build
 make bench
 make photons-bench

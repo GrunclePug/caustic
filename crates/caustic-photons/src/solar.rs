@@ -114,11 +114,11 @@ pub fn solve_kepler(mean_anomaly: f64, e: f64) -> f64 {
     let mut ea = if e > 0.8 {
         std::f64::consts::PI
     } else {
-        m + e * m.sin()
+        m + e * libm::sin(m)
     };
     for _ in 0..8 {
-        let f = ea - e * ea.sin() - m;
-        let fp = 1.0 - e * ea.cos();
+        let f = ea - e * libm::sin(ea) - m;
+        let fp = 1.0 - e * libm::cos(ea);
         let delta = f / fp;
         ea -= delta;
         if delta.abs() < 1e-14 {
@@ -874,8 +874,8 @@ impl SolarSystem {
     /// Move the companion star interactively to `pos_au`, updating its orbit radius & phase so it
     /// continues orbiting smoothly from the dropped location.
     pub fn set_companion_pos_au(&mut self, pos_au: [f64; 2]) {
-        let r = pos_au[0].hypot(pos_au[1]).max(0.05);
-        let ang = pos_au[1].atan2(pos_au[0]);
+        let r = libm::hypot(pos_au[0], pos_au[1]).max(0.05);
+        let ang = libm::atan2(pos_au[1], pos_au[0]);
         self.companion.semi_major_au = r;
         let omega_t = if self.companion.period_s.abs() > 1e-6 {
             std::f64::consts::TAU * (self.sim_time_s / self.companion.period_s)
@@ -956,7 +956,7 @@ impl SolarSystem {
         (0..=num_pts)
             .map(|k| {
                 let a = std::f64::consts::TAU * (k as f64) / (num_pts as f64);
-                [r * a.cos(), r * a.sin()]
+                [r * libm::cos(a), r * libm::sin(a)]
             })
             .collect()
     }
@@ -979,10 +979,11 @@ impl SolarSystem {
             }
             let m = b.mean_anomaly_0 + std::f64::consts::TAU * (self.sim_time_s / b.period_s);
             let ea = solve_kepler(m, b.eccentricity);
-            let x_orb = b.semi_major_au * (ea.cos() - b.eccentricity);
-            let y_orb = b.semi_major_au * (1.0 - b.eccentricity * b.eccentricity).sqrt() * ea.sin();
-            let cw = b.arg_periapsis.cos();
-            let sw = b.arg_periapsis.sin();
+            let x_orb = b.semi_major_au * (libm::cos(ea) - b.eccentricity);
+            let y_orb =
+                b.semi_major_au * (1.0 - b.eccentricity * b.eccentricity).sqrt() * libm::sin(ea);
+            let cw = libm::cos(b.arg_periapsis);
+            let sw = libm::sin(b.arg_periapsis);
             let rx = x_orb * cw - y_orb * sw;
             let ry = x_orb * sw + y_orb * cw;
             let parent_pos = b.parent.map(|p| self.positions_au[p]).unwrap_or([0.0, 0.0]);
@@ -996,8 +997,8 @@ impl SolarSystem {
                     0.0
                 };
             self.companion.pos_au = [
-                self.companion.semi_major_au * ang.cos(),
-                self.companion.semi_major_au * ang.sin(),
+                self.companion.semi_major_au * libm::cos(ang),
+                self.companion.semi_major_au * libm::sin(ang),
             ];
         }
     }
@@ -1080,7 +1081,7 @@ impl SolarSystem {
         self.sim_time_s = 0.0;
         self.update_positions();
         let earth_pos = self.body_pos_au(BODY_EARTH);
-        let sun_to_earth_ang = earth_pos[1].atan2(earth_pos[0]);
+        let sun_to_earth_ang = libm::atan2(earth_pos[1], earth_pos[0]);
         self.bodies[BODY_MOON].arg_periapsis = sun_to_earth_ang + std::f64::consts::PI;
         self.bodies[BODY_MOON].mean_anomaly_0 = 0.0;
         self.update_positions();
@@ -1112,7 +1113,7 @@ impl SolarSystem {
         self.sim_time_s = 0.0;
         self.update_positions();
         let earth_pos = self.body_pos_au(BODY_EARTH);
-        let sun_to_earth_ang = earth_pos[1].atan2(earth_pos[0]);
+        let sun_to_earth_ang = libm::atan2(earth_pos[1], earth_pos[0]);
         self.bodies[BODY_MOON].arg_periapsis = sun_to_earth_ang;
         self.bodies[BODY_MOON].mean_anomaly_0 = 0.0;
         self.update_positions();
@@ -1150,7 +1151,7 @@ impl SolarSystem {
         self.sim_time_s = 0.0;
         self.update_positions();
         let jup_pos = self.body_pos_au(BODY_JUPITER);
-        let ang = jup_pos[1].atan2(jup_pos[0]);
+        let ang = libm::atan2(jup_pos[1], jup_pos[0]);
         self.bodies[BODY_IO].arg_periapsis = ang + std::f64::consts::PI;
         self.bodies[BODY_IO].mean_anomaly_0 = 0.02;
         self.update_positions();
@@ -1182,14 +1183,14 @@ impl SolarSystem {
             return Vec::new();
         }
         let parent_pos = b.parent.map(|p| self.body_pos_au(p)).unwrap_or([0.0, 0.0]);
-        let cw = b.arg_periapsis.cos();
-        let sw = b.arg_periapsis.sin();
+        let cw = libm::cos(b.arg_periapsis);
+        let sw = libm::sin(b.arg_periapsis);
         let b_semi = b.semi_major_au * (1.0 - b.eccentricity * b.eccentricity).sqrt();
         let mut pts = Vec::with_capacity(num_pts + 1);
         for k in 0..=num_pts {
             let ea = std::f64::consts::TAU * (k as f64) / (num_pts as f64);
-            let xo = b.semi_major_au * (ea.cos() - b.eccentricity);
-            let yo = b_semi * ea.sin();
+            let xo = b.semi_major_au * (libm::cos(ea) - b.eccentricity);
+            let yo = b_semi * libm::sin(ea);
             pts.push([
                 parent_pos[0] + xo * cw - yo * sw,
                 parent_pos[1] + xo * sw + yo * cw,
@@ -1228,7 +1229,7 @@ impl SolarSystem {
 
         // Exact angular radius of the Sun as seen from camera center.
         let alpha_sun = if sun_dist_au > sun_r {
-            (sun_r / sun_dist_au).clamp(0.0, 1.0).asin()
+            libm::asin((sun_r / sun_dist_au).clamp(0.0, 1.0))
         } else {
             std::f64::consts::FRAC_PI_2
         };
@@ -1237,9 +1238,9 @@ impl SolarSystem {
 
         let mut circles = Vec::new();
         let mut segments = Vec::new();
-        let sun_to_cam_ang = sun_dy.atan2(sun_dx);
-        let sdir_x = sun_to_cam_ang.cos();
-        let sdir_y = sun_to_cam_ang.sin();
+        let sun_to_cam_ang = libm::atan2(sun_dy, sun_dx);
+        let sdir_x = libm::cos(sun_to_cam_ang);
+        let sdir_y = libm::sin(sun_to_cam_ang);
         // Tight projected upstream spawn plane just past the viewport boundary (fast wavefront entry
         // in Pulse mode, automatically pushed further back whenever an upstream occluder is present).
         let mut d_spawn_gpu = (half_w_gpu * sdir_x.abs() + sdir_y.abs()) * 1.25;
@@ -1255,7 +1256,7 @@ impl SolarSystem {
             let proj_along_sun = -(gp[0] * sdir_x + gp[1] * sdir_y); // positive = upstream toward Sun
             let perp_dist = (gp[0] * -sdir_y + gp[1] * sdir_x).abs();
             let max_corridor_half =
-                screen_diag_gpu * 1.35 + proj_along_sun.max(0.0) * alpha_sun.tan() + gr * 2.5;
+                screen_diag_gpu * 1.35 + proj_along_sun.max(0.0) * libm::tan(alpha_sun) + gr * 2.5;
             let in_upstream_corridor = far_sun_mode
                 && proj_along_sun > -screen_diag_gpu * 1.5
                 && proj_along_sun < sun_dist_gpu - sun_rad_gpu
@@ -1301,8 +1302,8 @@ impl SolarSystem {
             if b.ring_outer_mult > b.ring_inner_mult && gr > 0.001 {
                 let r_in = gr * b.ring_inner_mult;
                 let r_out = gr * b.ring_outer_mult;
-                let ca = b.ring_angle.cos();
-                let sa = b.ring_angle.sin();
+                let ca = libm::cos(b.ring_angle);
+                let sa = libm::sin(b.ring_angle);
                 for sign in [-1.0_f64, 1.0_f64] {
                     let p0 = [gp[0] + sign * r_in * ca, gp[1] + sign * r_in * sa];
                     let p1 = [gp[0] + sign * r_out * ca, gp[1] + sign * r_out * sa];
@@ -1319,7 +1320,7 @@ impl SolarSystem {
             // Exact projected half-span of the rectangular viewport perpendicular to sunlight,
             // concentrating ~100% of GPU photons through the visible frame!
             let exact_span = half_w_gpu * sdir_y.abs() + sdir_x.abs();
-            let span_half = exact_span * 1.06 + alpha_sun.tan() * screen_diag_gpu;
+            let span_half = exact_span * 1.06 + libm::tan(alpha_sun) * screen_diag_gpu;
             vec![GpuEmitter {
                 geom: [0.0, 0.0, sun_to_cam_ang as f32, span_half as f32],
                 spec: [self.sun_class.temp_k(), 1.0, 1.0, alpha_sun as f32],
@@ -1358,16 +1359,16 @@ impl SolarSystem {
             let c_dist_gpu = c_dist_au * inv_s;
             let c_far = c_dist_gpu > screen_diag_gpu * 3.2 + c_gr;
             if c_far {
-                let c_ang = c_dy.atan2(c_dx);
-                let cx = c_ang.cos();
-                let cy = c_ang.sin();
+                let c_ang = libm::atan2(c_dy, c_dx);
+                let cx = libm::cos(c_ang);
+                let cy = libm::sin(c_ang);
                 let c_alpha = if c_dist_au > c_rad_au {
-                    (c_rad_au / c_dist_au).clamp(0.0, 1.0).asin()
+                    libm::asin((c_rad_au / c_dist_au).clamp(0.0, 1.0))
                 } else {
                     std::f64::consts::FRAC_PI_2
                 };
-                let c_span =
-                    (half_w_gpu * cy.abs() + cx.abs()) * 1.06 + c_alpha.tan() * screen_diag_gpu;
+                let c_span = (half_w_gpu * cy.abs() + cx.abs()) * 1.06
+                    + libm::tan(c_alpha) * screen_diag_gpu;
                 let c_spawn = (half_w_gpu * cx.abs() + cy.abs()) * 1.3;
                 emitters.push(GpuEmitter {
                     geom: [0.0, 0.0, c_ang as f32, c_span as f32],
@@ -1570,7 +1571,7 @@ mod tests {
         ] {
             let b = sys.bodies[idx];
             let t_yr = b.period_s / YEAR_S;
-            let ratio = (t_yr * t_yr) / b.semi_major_au.powi(3);
+            let ratio = (t_yr * t_yr) / libm::pow(b.semi_major_au, 3.0);
             assert!(
                 (ratio - 1.0).abs() < 5e-3,
                 "{} failed Kepler 3rd Law: T^2/a^3 = {ratio:.5}",
@@ -1585,7 +1586,7 @@ mod tests {
             for k in 0..16 {
                 let m = std::f64::consts::TAU * (f64::from(k) / 16.0);
                 let ea = solve_kepler(m, e);
-                let resid = (ea - e * ea.sin() - m).abs();
+                let resid = (ea - e * libm::sin(ea) - m).abs();
                 assert!(resid < 1e-13, "Kepler residual {resid:.2e} at e={e}");
             }
         }
@@ -1627,7 +1628,7 @@ mod tests {
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
                 (lo.min(p[1]), hi.max(p[1]))
             });
-        let merc_mid_dist = (0.5 * (min_x + max_x)).hypot(0.5 * (min_y + max_y));
+        let merc_mid_dist = libm::hypot(0.5 * (min_x + max_x), 0.5 * (min_y + max_y));
         assert!(
             (merc_mid_dist - merc.semi_major_au * merc.eccentricity).abs() < 2e-3,
             "Real Mercury orbit center should be offset by a*e ({:.4}), got {:.4}",
@@ -1712,13 +1713,14 @@ mod tests {
         // Einstein's exact general-relativistic light deflection Delta_phi = 4M / b + b_crit = 3*sqrt(3)*M!
         let bh_n = |r: f64, m: f64| -> f64 {
             let u = (0.5 * m / r).min(0.92);
-            (1.0 + u).powi(3) / (1.0 - u)
+            libm::pow(1.0 + u, 3.0) / (1.0 - u)
         };
         let bh_acc = |p: [f64; 2], m: f64| -> [f64; 2] {
-            let r2 = (p[0] * p[0] + p[1] * p[1]).max((0.54 * m).powi(2));
+            let r2 = (p[0] * p[0] + p[1] * p[1]).max(libm::pow(0.54 * m, 2.0));
             let r = r2.sqrt();
             let u = (0.5 * m / r).min(0.92);
-            let coeff = -2.0 * u * (1.0 + u).powi(5) * (2.0 - u) / ((1.0 - u).powi(3) * r2);
+            let coeff =
+                -2.0 * u * libm::pow(1.0 + u, 5.0) * (2.0 - u) / (libm::pow(1.0 - u, 3.0) * r2);
             [p[0] * coeff, p[1] * coeff]
         };
         let trace_deflection = |b: f64| -> Option<f64> {
@@ -1726,7 +1728,7 @@ mod tests {
             let mut pos = [-400.0, b];
             let mut dir = [1.0, 0.0];
             for _ in 0..8000 {
-                let r = pos[0].hypot(pos[1]);
+                let r = libm::hypot(pos[0], pos[1]);
                 if r <= 0.62 * m {
                     return None;
                 }
@@ -1747,10 +1749,10 @@ mod tests {
                     p0[0] + (h / 6.0) * (k1p[0] + 2.0 * k2p[0] + 2.0 * k3p[0] + k4p[0]),
                     p0[1] + (h / 6.0) * (k1p[1] + 2.0 * k2p[1] + 2.0 * k3p[1] + k4p[1]),
                 ];
-                let nl = np[0].hypot(np[1]);
+                let nl = libm::hypot(np[0], np[1]);
                 dir = [np[0] / nl, np[1] / nl];
                 if pos[0] > 400.0 {
-                    return Some((-dir[1]).atan2(dir[0]));
+                    return Some(libm::atan2(-dir[1], dir[0]));
                 }
             }
             None

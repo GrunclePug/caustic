@@ -36,6 +36,19 @@ pub struct TraceUniforms {
     pub dims: [u32; 4],
 }
 
+// Layout must match the WGSL struct byte for byte.
+const _: () = {
+    assert!(std::mem::size_of::<TraceUniforms>() == 128);
+    assert!(std::mem::offset_of!(TraceUniforms, cam_pos) == 0);
+    assert!(std::mem::offset_of!(TraceUniforms, tet_et) == 16);
+    assert!(std::mem::offset_of!(TraceUniforms, tet_er) == 32);
+    assert!(std::mem::offset_of!(TraceUniforms, tet_eth) == 48);
+    assert!(std::mem::offset_of!(TraceUniforms, tet_ephi) == 64);
+    assert!(std::mem::offset_of!(TraceUniforms, params0) == 80);
+    assert!(std::mem::offset_of!(TraceUniforms, params1) == 96);
+    assert!(std::mem::offset_of!(TraceUniforms, dims) == 112);
+};
+
 /// Matches `struct RayHit` in `src/shaders/kerr_trace.wgsl` (16 bytes, native `u32` flags).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -45,6 +58,15 @@ pub struct GpuRayHit {
     pub redshift_g: f32,
     pub flags: u32,
 }
+
+// Layout must match the WGSL struct byte for byte.
+const _: () = {
+    assert!(std::mem::size_of::<GpuRayHit>() == 16);
+    assert!(std::mem::offset_of!(GpuRayHit, r_hit) == 0);
+    assert!(std::mem::offset_of!(GpuRayHit, phi_hit) == 4);
+    assert!(std::mem::offset_of!(GpuRayHit, redshift_g) == 8);
+    assert!(std::mem::offset_of!(GpuRayHit, flags) == 12);
+};
 
 impl GpuRayHit {
     pub fn status(self) -> RayStatus {
@@ -73,6 +95,14 @@ pub struct ShadeUniforms {
     pub lut_params: [f32; 4],
     pub dims: [u32; 4],
 }
+
+// Layout must match the WGSL struct byte for byte.
+const _: () = {
+    assert!(std::mem::size_of::<ShadeUniforms>() == 48);
+    assert!(std::mem::offset_of!(ShadeUniforms, disk_params) == 0);
+    assert!(std::mem::offset_of!(ShadeUniforms, lut_params) == 16);
+    assert!(std::mem::offset_of!(ShadeUniforms, dims) == 32);
+};
 
 /// Integrator and rendering settings for the black hole tracer.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -767,7 +797,7 @@ impl BlackHolePipeline {
                 params.r_escape as f32,
             ],
             params1: [
-                (0.5 * camera.vfov).tan() as f32,
+                libm::tan(0.5 * camera.vfov) as f32,
                 display_aspect as f32,
                 settings.eta_near,
                 settings.eta_far,
@@ -790,8 +820,8 @@ impl BlackHolePipeline {
                 settings.exposure,
             ],
             lut_params: [
-                BLACKBODY_T_MIN.ln() as f32,
-                BLACKBODY_T_MAX.ln() as f32,
+                libm::log(BLACKBODY_T_MIN) as f32,
+                libm::log(BLACKBODY_T_MAX) as f32,
                 BLACKBODY_T_MIN as f32,
                 settings.sky_intensity,
             ],
@@ -971,6 +1001,10 @@ impl BlackHolePipeline {
 
     /// Render a complete headless frame (Pass 1 + Pass 2 + Pass 3), returning RGBA8 pixels
     /// and GPU/ray telemetry.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "wall-clock frame timing for benchmark telemetry; never feeds simulation state"
+    )]
     pub fn render_headless(
         &mut self,
         gpu: &GpuContext,
@@ -1083,6 +1117,10 @@ impl BlackHolePipeline {
 
     /// Run a multi-iteration headless GPU benchmark (Pass 1 + Pass 2 + Pass 3), returning
     /// median pass timings plus exact ray statistics.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "wall-clock frame timing for benchmark telemetry; never feeds simulation state"
+    )]
     pub fn benchmark(
         &mut self,
         gpu: &GpuContext,
