@@ -91,7 +91,7 @@ pub fn delta_factored(r: f64, a: f64) -> f64 {
 pub fn r_isco(a: f64) -> f64 {
     let a_abs = a.abs();
     let one_minus_a2 = ((1.0 - a_abs) * (1.0 + a_abs)).max(0.0);
-    let z1 = 1.0 + one_minus_a2.cbrt() * ((1.0 + a_abs).cbrt() + (1.0 - a_abs).cbrt());
+    let z1 = 1.0 + libm::cbrt(one_minus_a2) * (libm::cbrt(1.0 + a_abs) + libm::cbrt(1.0 - a_abs));
     let z2 = (3.0 * a * a + z1 * z1).sqrt();
     let term = ((3.0 - z1) * (3.0 + z1 + 2.0 * z2)).max(0.0).sqrt();
     if a >= 0.0 {
@@ -149,15 +149,15 @@ pub fn outgoing_ks_phi_twist(r: f64, a: f64) -> f64 {
     if diff.abs() < 1e-12 {
         return 0.0;
     }
-    (a / diff) * ((r - rp) / (r - rm)).ln()
+    (a / diff) * libm::log((r - rp) / (r - rm))
 }
 
 /// Convert Boyer-Lindquist `(r, theta, phi_bl)` to Outgoing Cartesian KS `(x, y, z)`.
 pub fn bl_to_outgoing_ks_pos(r: f64, theta: f64, phi_bl: f64, a: f64) -> DVec3 {
     let phi_out = phi_bl - outgoing_ks_phi_twist(r, a);
-    let sin_t = theta.sin();
-    let cos_t = theta.cos();
-    let (sin_p, cos_p) = phi_out.sin_cos();
+    let sin_t = libm::sin(theta);
+    let cos_t = libm::cos(theta);
+    let (sin_p, cos_p) = libm::sincos(phi_out);
     DVec3::new(
         (r * cos_p + a * sin_p) * sin_t,
         (r * sin_p - a * cos_p) * sin_t,
@@ -169,8 +169,8 @@ pub fn bl_to_outgoing_ks_pos(r: f64, theta: f64, phi_bl: f64, a: f64) -> DVec3 {
 pub fn outgoing_ks_to_bl_pos(pos: DVec3, a: f64) -> (f64, f64, f64) {
     let r = ks_radius(pos, a);
     let cos_t = (pos.z / r).clamp(-1.0, 1.0);
-    let theta = cos_t.acos();
-    let phi_out = pos.y.atan2(pos.x) + (a / r).atan();
+    let theta = libm::acos(cos_t);
+    let phi_out = libm::atan2(pos.y, pos.x) + libm::atan(a / r);
     let phi_bl = phi_out + outgoing_ks_phi_twist(r, a);
     (r, theta, phi_bl)
 }
@@ -320,7 +320,7 @@ impl ZamoTetrad {
 
         let xi_t = DVec4::new(1.0, 0.0, 0.0, 0.0);
         let xi_phi = DVec4::new(0.0, -pos.y, pos.x, 0.0);
-        let rho = pos.x.hypot(pos.y);
+        let rho = libm::hypot(pos.x, pos.y);
 
         // ZAMO 4-velocity u = (xi_t + omega * xi_phi) / alpha
         let (omega, u_raw) = if rho > 1e-10 {
@@ -380,11 +380,11 @@ impl ZamoTetrad {
             // At south pole (z < 0): +theta along (-cos phi_out, -sin phi_out, 0),
             // +phi along (-sin phi_out, cos phi_out, 0).
             let phi_out = phi_bl - outgoing_ks_phi_twist(r, a);
-            let (sp, cp) = phi_out.sin_cos();
+            let (sp, cp) = libm::sincos(phi_out);
             let sgn_z = if pos.z >= 0.0 { 1.0 } else { -1.0 };
             // Account for Cartesian rotation atan(a/r) so axis basis matches phi_bl smoothly:
-            let psi_cart = phi_out - (a / r).atan();
-            let (spc, cpc) = psi_cart.sin_cos();
+            let psi_cart = phi_out - libm::atan(a / r);
+            let (spc, cpc) = libm::sincos(psi_cart);
             let _ = (sp, cp);
             let raw_theta = DVec4::new(0.0, sgn_z * cpc, sgn_z * spc, 0.0);
             let raw_phi = DVec4::new(0.0, -spc, cpc, 0.0);
@@ -437,8 +437,8 @@ impl ZamoTetrad {
     pub fn init_bl_ray(&self, local_dir: DVec3, a: f64) -> BlInitialRay {
         let d = local_dir.normalize();
         let (r, theta, phi_bl) = self.bl_pos;
-        let sin_t = theta.sin();
-        let cos_t = theta.cos();
+        let sin_t = libm::sin(theta);
+        let cos_t = libm::cos(theta);
         let r2 = r * r;
         let a2 = a * a;
         let sigma = r2 + a2 * cos_t * cos_t;
@@ -530,7 +530,7 @@ impl Camera {
     /// Construct the local ZAMO camera direction `(d_r, d_theta, d_phi)` for normalized
     /// screen coordinates `(ndc_x, ndc_y)` in `[-1, 1]` (`+x` right, `+y` up).
     pub fn pixel_local_dir(&self, ndc_x: f64, ndc_y: f64, aspect: f64) -> DVec3 {
-        let tan_half = (0.5 * self.vfov).tan();
+        let tan_half = libm::tan(0.5 * self.vfov);
         // Forward is -e_r, right is +e_phi, up is -e_theta.
         DVec3::new(-1.0, -ndc_y * tan_half, ndc_x * aspect * tan_half).normalize()
     }
@@ -554,7 +554,7 @@ pub fn bl_velocity_to_outgoing_ks_dir(
 ) -> DVec3 {
     let sin_t = (1.0 - u * u).max(0.0).sqrt();
     let phi_out = phi_bl - outgoing_ks_phi_twist(r, a);
-    let (sp, cp) = phi_out.sin_cos();
+    let (sp, cp) = libm::sincos(phi_out);
     let delta = delta_factored(r, a);
     let dphi_out = dphi_bl - (a / delta) * dr;
 
@@ -582,8 +582,8 @@ pub fn bl_velocity_to_outgoing_ks_dir(
 
 /// Exact Boyer-Lindquist metric matrix `g_BL` at `(r, theta)` for pullback verification.
 pub fn boyer_lindquist_metric(r: f64, theta: f64, a: f64) -> DMat4 {
-    let sin_t = theta.sin();
-    let cos_t = theta.cos();
+    let sin_t = libm::sin(theta);
+    let cos_t = libm::cos(theta);
     let sin2 = sin_t * sin_t;
     let r2 = r * r;
     let a2 = a * a;
@@ -643,8 +643,8 @@ mod tests {
             // Analytic Jacobian J^mu_a = d x_KS^mu / d x_BL^a
             let delta = delta_factored(r, a);
             let phi_out = phi_bl - outgoing_ks_phi_twist(r, a);
-            let (sp, cp) = phi_out.sin_cos();
-            let (st, ct) = theta.sin_cos();
+            let (sp, cp) = libm::sincos(phi_out);
+            let (st, ct) = libm::sincos(theta);
 
             // Column 0: d/dt_BL = (1, 0, 0, 0)
             let col_t = DVec4::new(1.0, 0.0, 0.0, 0.0);

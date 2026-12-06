@@ -36,6 +36,19 @@ struct SimUniforms {
     counts: [u32; 4],
 }
 
+// Layout must match the WGSL struct byte for byte.
+const _: () = {
+    assert!(std::mem::size_of::<SimUniforms>() == 128);
+    assert!(std::mem::offset_of!(SimUniforms, view) == 0);
+    assert!(std::mem::offset_of!(SimUniforms, emitter) == 16);
+    assert!(std::mem::offset_of!(SimUniforms, physics) == 32);
+    assert!(std::mem::offset_of!(SimUniforms, extra) == 48);
+    assert!(std::mem::offset_of!(SimUniforms, bh) == 64);
+    assert!(std::mem::offset_of!(SimUniforms, dims) == 80);
+    assert!(std::mem::offset_of!(SimUniforms, flags) == 96);
+    assert!(std::mem::offset_of!(SimUniforms, counts) == 112);
+};
+
 /// Matches `struct ResolveUniforms` in `photon_resolve.wgsl`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -48,6 +61,17 @@ struct ResolveUniforms {
     counts: [u32; 4],
 }
 
+// Layout must match the WGSL struct byte for byte.
+const _: () = {
+    assert!(std::mem::size_of::<ResolveUniforms>() == 96);
+    assert!(std::mem::offset_of!(ResolveUniforms, view) == 0);
+    assert!(std::mem::offset_of!(ResolveUniforms, params) == 16);
+    assert!(std::mem::offset_of!(ResolveUniforms, kerr) == 32);
+    assert!(std::mem::offset_of!(ResolveUniforms, bh) == 48);
+    assert!(std::mem::offset_of!(ResolveUniforms, dims) == 64);
+    assert!(std::mem::offset_of!(ResolveUniforms, counts) == 80);
+};
+
 /// Matches `struct Photon` in `photon_step.wgsl` (32 bytes).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -59,6 +83,17 @@ struct GpuPhoton {
     rng: u32,
     flags: u32,
 }
+
+// Layout must match the WGSL struct byte for byte.
+const _: () = {
+    assert!(std::mem::size_of::<GpuPhoton>() == 32);
+    assert!(std::mem::offset_of!(GpuPhoton, pos) == 0);
+    assert!(std::mem::offset_of!(GpuPhoton, p) == 8);
+    assert!(std::mem::offset_of!(GpuPhoton, lambda_nm) == 16);
+    assert!(std::mem::offset_of!(GpuPhoton, energy) == 20);
+    assert!(std::mem::offset_of!(GpuPhoton, rng) == 24);
+    assert!(std::mem::offset_of!(GpuPhoton, flags) == 28);
+};
 
 /// Runtime settings for the forward photon simulator.
 #[derive(Debug, Clone, Copy)]
@@ -840,6 +875,10 @@ impl PhotonPipeline {
     }
 
     /// Step `frames` frames headlessly and read back the final RGBA8 image + last-frame telemetry.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "wall-clock frame timing for benchmark telemetry; never feeds simulation state"
+    )]
     pub fn render_headless(
         &mut self,
         gpu: &GpuContext,
@@ -924,6 +963,10 @@ impl PhotonPipeline {
     }
 
     /// Benchmark forward photon simulation over `measure_iters` timed frames.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "wall-clock frame timing for benchmark telemetry; never feeds simulation state"
+    )]
     pub fn benchmark(
         &mut self,
         gpu: &GpuContext,

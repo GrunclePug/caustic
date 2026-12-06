@@ -93,7 +93,7 @@ impl GrinField {
                 let amp = (0.30 * strength * (1.0 + 0.22 * dispersion_scale * chi))
                     .clamp(0.02, n_air * n_air - 0.25);
                 let dy = (pos.y - y_ground).max(0.0);
-                let ex = (-dy / scale_h).exp();
+                let ex = libm::exp(-dy / scale_h);
                 let n2 = n_air * n_air - amp * ex;
                 let half_grad = DVec2::new(0.0, (amp / (2.0 * scale_h)) * ex);
                 (n2, half_grad)
@@ -266,7 +266,7 @@ mod tests {
             assert!(!res.absorbed, "b={b} > bc={bc_base} must escape");
             let d = res.p.normalize();
             // Deflected clockwise (downward) from +x.
-            let measured = (-d.y).atan2(d.x).rem_euclid(std::f64::consts::TAU);
+            let measured = libm::atan2(-d.y, d.x).rem_euclid(std::f64::consts::TAU);
             let exact = std::f64::consts::PI * (b / (b * b - bc_base * bc_base).sqrt() - 1.0);
             let err = (measured - exact).abs();
             assert!(
@@ -316,7 +316,7 @@ mod tests {
         };
         let pos0 = DVec2::new(-6.8, 1.0);
         let ang = -0.25_f64;
-        let dir0 = DVec2::new(ang.cos(), ang.sin());
+        let dir0 = DVec2::new(libm::cos(ang), libm::sin(ang));
         let (n2_0, _) = field.eval(pos0, 550.0);
         let px_expected = dir0.x * n2_0.sqrt();
 

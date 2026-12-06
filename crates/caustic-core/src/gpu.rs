@@ -3,11 +3,21 @@
 
 use std::future::Future;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread::{self, Thread};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
+
+/// Serializes Vulkan instance, adapter, and device creation across the process.
+///
+/// Vulkan drivers (lavapipe included) are not robust against concurrent instance and
+/// device creation, which parallel `cargo test` threads would otherwise perform.
+/// `Mutex::new` is `const`, so a plain `static` needs no `LazyLock`.
+static GPU_INIT_LOCK: Mutex<()> = Mutex::new(());
+
+/// Substring of the Mesa lavapipe adapter name (`llvmpipe (LLVM ...)`).
+const SOFTWARE_ADAPTER_NAME: &str = "llvmpipe";
 
 /// Minimal zero-dependency `block_on` for synchronous `wgpu` initialization.
 pub fn block_on<F: Future>(future: F) -> F::Output {
@@ -46,8 +56,10 @@ pub struct GpuContext {
 impl GpuContext {
     /// Create a headless Vulkan `wgpu` context.
     ///
-    /// When `force_fallback` is `true`, selects a software Vulkan adapter (`lavapipe`).
+    /// When `force_fallback` is `true`, selects the Mesa lavapipe (`llvmpipe`) software
+    /// adapter explicitly and fails if it is not installed.
     pub fn new_headless(force_fallback: bool) -> Result<Self> {
+        let _guard = GPU_INIT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
         desc.backends = wgpu::Backends::VULKAN;
         let instance = wgpu::Instance::new(desc);
@@ -55,12 +67,52 @@ impl GpuContext {
     }
 
     /// Create a Vulkan `wgpu` context compatible with an existing window surface.
+    ///
+    /// When `force_fallback` is `true`, selects the lavapipe software adapter as in
+    /// [`GpuContext::new_headless`].
     pub fn new_for_surface(
         instance: wgpu::Instance,
         surface: &wgpu::Surface<'_>,
         force_fallback: bool,
     ) -> Result<Self> {
+        let _guard = GPU_INIT_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         Self::from_instance(instance, Some(surface), force_fallback)
+    }
+
+    /// Pick the Mesa lavapipe adapter by name, log its Mesa version, and fail if absent.
+    fn software_adapter(
+        instance: &wgpu::Instance,
+        compatible_surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<wgpu::Adapter> {
+        let adapters = block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN));
+        let mut seen = Vec::with_capacity(adapters.len());
+        for adapter in adapters {
+            let info = adapter.get_info();
+            let supported = compatible_surface.is_none_or(|s| adapter.is_surface_supported(s));
+            if info.device_type == wgpu::DeviceType::Cpu
+                && info.name.contains(SOFTWARE_ADAPTER_NAME)
+                && supported
+            {
+                log::info!(
+                    "software adapter: {} (driver {}, {})",
+                    info.name,
+                    info.driver,
+                    info.driver_info
+                );
+                return Ok(adapter);
+            }
+            seen.push(format!("{} ({:?})", info.name, info.device_type));
+        }
+        bail!(
+            "software Vulkan adapter `{SOFTWARE_ADAPTER_NAME}` (Mesa lavapipe) not found{}; \
+             found: [{}]",
+            if compatible_surface.is_some() {
+                " for this surface"
+            } else {
+                ""
+            },
+            seen.join(", ")
+        )
     }
 
     fn from_instance(
@@ -68,23 +120,17 @@ impl GpuContext {
         compatible_surface: Option<&wgpu::Surface<'_>>,
         force_fallback: bool,
     ) -> Result<Self> {
-        let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: if force_fallback {
-                wgpu::PowerPreference::LowPower
-            } else {
-                wgpu::PowerPreference::HighPerformance
-            },
-            force_fallback_adapter: force_fallback,
-            compatible_surface,
-            apply_limit_buckets: false,
-        }))
-        .with_context(|| {
-            if force_fallback {
-                "request software Vulkan adapter (lavapipe)"
-            } else {
-                "request Vulkan GPU adapter"
-            }
-        })?;
+        let adapter = if force_fallback {
+            Self::software_adapter(&instance, compatible_surface)?
+        } else {
+            block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                force_fallback_adapter: false,
+                compatible_surface,
+                apply_limit_buckets: false,
+            }))
+            .context("request Vulkan GPU adapter")?
+        };
 
         let adapter_info = adapter.get_info();
         let supported = adapter.features();

@@ -292,7 +292,7 @@ pub fn trace_oracle_ray(
         && init.r <= r_out
     {
         let phi_out = st.phi - outgoing_ks_phi_twist(init.r, a);
-        let phi_ks_cart = phi_out - (a / init.r).atan();
+        let phi_ks_cart = phi_out - libm::atan(a / init.r);
         return OracleRayResult {
             status: RayStatus::DiskHit,
             r_hit: init.r,
@@ -377,11 +377,11 @@ pub fn trace_oracle_ray(
         // Slightly looser tolerance on phi during razor-sharp polar passes so steps stay fast.
         let sc_phi = 1e-9 + 1e-8 * st.phi.abs().max(next.phi.abs()).max(1.0);
 
-        let err_norm = (((err_w / sc_w).powi(2)
-            + (err_vw / sc_vw).powi(2)
-            + (err_u / sc_u).powi(2)
-            + (err_vu / sc_vu).powi(2)
-            + (err_phi / sc_phi).powi(2))
+        let err_norm = ((libm::pow(err_w / sc_w, 2.0)
+            + libm::pow(err_vw / sc_vw, 2.0)
+            + libm::pow(err_u / sc_u, 2.0)
+            + libm::pow(err_vu / sc_vu, 2.0)
+            + libm::pow(err_phi / sc_phi, 2.0))
             / 5.0)
             .sqrt();
 
@@ -432,7 +432,7 @@ pub fn trace_oracle_ray(
                     };
                     let phi_hit = prev.phi + frac * (cur.phi - prev.phi);
                     let phi_out = phi_hit - outgoing_ks_phi_twist(entry_r, a);
-                    let phi_ks_cart = phi_out - (a / entry_r).atan();
+                    let phi_ks_cart = phi_out - libm::atan(a / entry_r);
                     return OracleRayResult {
                         status: RayStatus::DiskHit,
                         r_hit: entry_r,
@@ -457,7 +457,7 @@ pub fn trace_oracle_ray(
                     let (phi_hit, _) = hermite_eval(prev.phi, k1.phi, cur.phi, k7.phi, h, tau);
                     if r_hit >= r_in && r_hit <= r_out {
                         let phi_out = phi_hit - outgoing_ks_phi_twist(r_hit, a);
-                        let phi_ks_cart = phi_out - (a / r_hit).atan();
+                        let phi_ks_cart = phi_out - libm::atan(a / r_hit);
                         return OracleRayResult {
                             status: RayStatus::DiskHit,
                             r_hit,
@@ -513,7 +513,7 @@ pub fn trace_oracle_ray(
                 return OracleRayResult {
                     status: RayStatus::Escaped,
                     r_hit: r_e,
-                    phi_ks_cart: phi_e - outgoing_ks_phi_twist(r_e, a) - (a / r_e).atan(),
+                    phi_ks_cart: phi_e - outgoing_ks_phi_twist(r_e, a) - libm::atan(a / r_e),
                     phi_bl: phi_e,
                     redshift_g: sky_g,
                     escape_dir_ks: dir_ks,
@@ -530,11 +530,11 @@ pub fn trace_oracle_ray(
             let factor = if err_norm < 1e-16 {
                 4.0
             } else {
-                (0.9 * err_norm.powf(-0.2)).clamp(0.2, 4.0)
+                (0.9 * libm::pow(err_norm, -0.2)).clamp(0.2, 4.0)
             };
             h *= factor;
         } else {
-            let factor = (0.9 * err_norm.powf(-0.25)).clamp(0.1, 0.5);
+            let factor = (0.9 * libm::pow(err_norm, -0.25)).clamp(0.1, 0.5);
             h *= factor;
         }
     }
@@ -581,11 +581,11 @@ pub fn finite_distance_kerr_shadow_angle(
         return None;
     }
     let xi = -(r_ph * r_ph * (r_ph - 3.0) + a * a * (r_ph + 1.0)) / (a * rp_minus_1);
-    let eta = -(r_ph * r_ph * r_ph * (r_ph * (r_ph - 3.0).powi(2) - 4.0 * a * a))
+    let eta = -(r_ph * r_ph * r_ph * (r_ph * libm::pow(r_ph - 3.0, 2.0) - 4.0 * a * a))
         / (a * a * rp_minus_1 * rp_minus_1);
 
-    let sin_t = theta_obs.sin();
-    let cos_t = theta_obs.cos();
+    let sin_t = libm::sin(theta_obs);
+    let cos_t = libm::cos(theta_obs);
     let r2 = r_obs * r_obs;
     let a2 = a * a;
     let sigma = r2 + a2 * cos_t * cos_t;
@@ -605,7 +605,7 @@ pub fn finite_distance_kerr_shadow_angle(
     let q = e * e * eta;
 
     let d_phi = -lz / sqrt_g_phiphi;
-    let p_theta2 = q - cos_t * cos_t * ((lz / sin_t).powi(2) - a2 * e * e);
+    let p_theta2 = q - cos_t * cos_t * (libm::pow(lz / sin_t, 2.0) - a2 * e * e);
     if p_theta2 < -1e-12 {
         return None;
     }
@@ -616,13 +616,13 @@ pub fn finite_distance_kerr_shadow_angle(
     }
     let d_r = -d_r2.max(0.0).sqrt();
 
-    Some((d_phi.atan2(-d_r), d_theta.atan2(-d_r)))
+    Some((libm::atan2(d_phi, -d_r), libm::atan2(d_theta, -d_r)))
 }
 
 /// Exact Schwarzschild critical shadow angular radius at finite static/ZAMO distance `r_obs`.
 pub fn finite_distance_schwarzschild_shadow_angle(r_obs: f64) -> f64 {
     let sin_psi = (3.0 * 3.0_f64.sqrt() * (1.0 - 2.0 / r_obs).sqrt()) / r_obs;
-    sin_psi.clamp(-1.0, 1.0).asin()
+    libm::asin(sin_psi.clamp(-1.0, 1.0))
 }
 
 /// Exact equatorial null deflection `Delta phi - pi` between `r_start` and `r_end`
@@ -642,7 +642,7 @@ pub fn exact_equatorial_deflection(b: f64, a: f64, r_start: f64, r_end: f64) -> 
     // Exact equatorial spherical photon orbit radius for sign(b) = prograde (+b) / retrograde (-b):
     // R(r) attains its local minimum at the photon orbit, so R(r) is strictly increasing on [r_ph, hi].
     let a_eff = if b >= 0.0 { a } else { -a };
-    let r_ph = 2.0 * (1.0 + ((2.0 / 3.0) * (-a_eff).acos()).cos());
+    let r_ph = 2.0 * (1.0 + libm::cos((2.0 / 3.0) * libm::acos(-a_eff)));
     let mut lo = r_ph;
     if r_pot(lo) > 0.0 {
         // Fallback bracket if impact parameter is very close to a different root.
@@ -739,7 +739,7 @@ mod tests {
             let lz = *b;
             let p = (r_start * r_start + a * a) * e - a * lz;
             let delta = delta_factored(r_start, a);
-            let r_pot = p * p - delta * (lz - a * e).powi(2);
+            let r_pot = p * p - delta * libm::pow(lz - a * e, 2.0);
             let init = BlInitialRay {
                 r: r_start,
                 u: 0.0,
@@ -787,7 +787,7 @@ mod tests {
         let tet_s = cam_s.zamo_tetrad(0.0);
         for _ in 0..32 {
             let mid = 0.5 * (lo + hi);
-            let dir = DVec3::new(-mid.cos(), 0.0, mid.sin());
+            let dir = DVec3::new(-libm::cos(mid), 0.0, libm::sin(mid));
             let res = trace_oracle_ray(tet_s.init_bl_ray(dir, 0.0), params_s, tet_s.alpha, false);
             if res.status == RayStatus::Captured {
                 lo = mid;
@@ -804,8 +804,8 @@ mod tests {
         for a in [0.998_f64, -0.998] {
             let params = KerrParams::new(a, 20.0, 1000.0);
             let tet = cam_s.zamo_tetrad(a);
-            let r_ph_pro = 2.0 * (1.0 + ((2.0 / 3.0) * (-a.abs()).acos()).cos());
-            let r_ph_ret = 2.0 * (1.0 + ((2.0 / 3.0) * a.abs().acos()).cos());
+            let r_ph_pro = 2.0 * (1.0 + libm::cos((2.0 / 3.0) * libm::acos(-a.abs())));
+            let r_ph_ret = 2.0 * (1.0 + libm::cos((2.0 / 3.0) * libm::acos(a.abs())));
             for k in 1..=5 {
                 let frac = (k as f64) / 6.0;
                 let r_ph = r_ph_pro + frac * (r_ph_ret - r_ph_pro);
@@ -817,14 +817,14 @@ mod tests {
                 let eps = 3e-4;
                 let dir_in = DVec3::new(
                     -1.0,
-                    -((1.0 - eps) * ang_y).tan(),
-                    ((1.0 - eps) * ang_x).tan(),
+                    -libm::tan((1.0 - eps) * ang_y),
+                    libm::tan((1.0 - eps) * ang_x),
                 )
                 .normalize();
                 let dir_out = DVec3::new(
                     -1.0,
-                    -((1.0 + eps) * ang_y).tan(),
-                    ((1.0 + eps) * ang_x).tan(),
+                    -libm::tan((1.0 + eps) * ang_y),
+                    libm::tan((1.0 + eps) * ang_x),
                 )
                 .normalize();
                 let res_in = trace_oracle_ray(tet.init_bl_ray(dir_in, a), params, tet.alpha, false);
@@ -868,7 +868,7 @@ mod tests {
         let eps2 = 1e-6;
         let d1 = exact_equatorial_deflection(b_c + eps1, 0.0, r_end, r_end);
         let d2 = exact_equatorial_deflection(b_c + eps2, 0.0, r_end, r_end);
-        let slope = (d2 - d1) / (eps1 / eps2).ln();
+        let slope = (d2 - d1) / libm::log(eps1 / eps2);
         assert!(
             (slope - 1.0).abs() < 0.02,
             "strong-deflection log slope={slope}, expected ~1.0"
@@ -929,8 +929,8 @@ mod tests {
         for i in 0..300 {
             // Logarithmic sweep from psi_c + 1e-6 rad out to psi_c + 0.4 rad.
             let log_off = -6.0 + 5.6 * (i as f64) / 299.0;
-            let psi = psi_c + 10.0_f64.powf(log_off);
-            let dir = DVec3::new(-psi.cos(), psi.sin(), 0.0);
+            let psi = psi_c + libm::pow(10.0_f64, log_off);
+            let dir = DVec3::new(-libm::cos(psi), libm::sin(psi), 0.0);
             let res = trace_oracle_ray(tet.init_bl_ray(dir, 0.0), params_s, tet.alpha, true);
             assert!(res.max_radial_residual < 1e-9);
             if res.status == RayStatus::DiskHit && (res.order as usize) < 3 {

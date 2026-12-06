@@ -8,7 +8,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.0"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
@@ -18,7 +18,9 @@ repository = "https://github.com/grunclepug/caustic"
 unsafe_code = "forbid"
 
 [workspace.lints.clippy]
-all = { level = "warn", priority = -1 }
+allow_attributes = "deny"
+allow_attributes_without_reason = "deny"
+unwrap_used = "warn"
 
 [workspace.dependencies]
 anyhow = "1.0.105"
@@ -29,10 +31,12 @@ egui-wgpu = { version = "0.37.0", default-features = false }
 egui-winit = { version = "0.37.0", default-features = false, features = ["wayland", "x11"] }
 env_logger = { version = "0.11.12", default-features = false, features = ["auto-color", "humantime"] }
 glam = "0.34.3"
+libm = "0.2.16"
 log = "0.4.35"
 png = "0.18.1"
+tempfile = "3.27.0"
 wgpu = { version = "30.0.2", default-features = false, features = ["std", "parking_lot", "vulkan", "wgsl"] }
-winit = "0.30.13"
+winit = { version = "0.30.13", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
 zune-jpeg = "0.5.15"
 
 caustic-core = { path = "crates/caustic-core" }

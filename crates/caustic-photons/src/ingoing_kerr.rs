@@ -157,12 +157,12 @@ mod tests {
             let rp = r_plus(a);
             let rm = r_minus(a);
             let twist = if a.abs() > 1e-15 {
-                (a / (rp - rm)) * ((r - rp) / (r - rm)).ln()
+                (a / (rp - rm)) * libm::log((r - rp) / (r - rm))
             } else {
                 0.0
             };
             let phi_in = phi_bl + twist;
-            let (sp, cp) = phi_in.sin_cos();
+            let (sp, cp) = libm::sincos(phi_in);
             // x + i y = (r + i a) exp(i phi_in) => x = r cp - a sp, y = r sp + a cp
             let pos = DVec2::new(r * cp - a * sp, r * sp + a * cp);
             assert!((ingoing_ks_radius(pos, a) - r).abs() < 1e-12);
@@ -288,9 +288,9 @@ mod tests {
             // Asymptotic deflection angle between incoming and outgoing tangents vs exact quadrature
             // (exact_equatorial_deflection measures azimuthal Delta_phi - pi; at finite r_start=r_end=400,
             // tangent angle differs from coordinate phi swing by 2*asin(b/r_end)).
-            let got_tang = start_dir.dot(end_dir).clamp(-1.0, 1.0).acos();
+            let got_tang = libm::acos(start_dir.dot(end_dir).clamp(-1.0, 1.0));
             let exact_phi = exact_equatorial_deflection(b_exact, a, r0, r_end);
-            let exact_tang = exact_phi + 2.0 * (b_exact.abs() / r_end).asin();
+            let exact_tang = exact_phi + 2.0 * libm::asin(b_exact.abs() / r_end);
             let rel_err = (got_tang - exact_tang).abs() / exact_tang;
             assert!(
                 rel_err < 5e-3,

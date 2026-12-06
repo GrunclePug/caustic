@@ -22,6 +22,10 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+mod headless;
+
+pub use headless::run_studio_headless;
+
 use caustic_blackhole::gpu_tracer::{BlackHolePipeline, FrameView, RenderSettings};
 use caustic_blackhole::kerr::{
     Camera, KerrParams, MAX_CAMERA_RADIUS, MAX_SPIN, MIN_CAMERA_HORIZON_MARGIN, r_plus,
@@ -167,16 +171,62 @@ enum CanvasDrag {
     ElementRotate { idx: usize },
 }
 
-struct StudioGfx {
+/// Window, swapchain surface, and winit input state of the interactive studio.
+struct WindowTarget {
     window: Arc<Window>,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
+    egui_state: egui_winit::State,
+}
+
+/// GPU pipelines and egui renderer shared by the windowed and headless studio.
+struct StudioGfx {
+    /// `None` when rendering offscreen (headless verification).
+    win: Option<WindowTarget>,
+    /// Render target size in physical pixels (always at least 1).
+    width: u32,
+    height: u32,
     gpu: GpuContext,
     bh_pipeline: BlackHolePipeline,
     photon_pipeline: PhotonPipeline,
     egui_ctx: egui::Context,
-    egui_state: egui_winit::State,
     egui_renderer: EguiRenderer,
+}
+
+impl StudioGfx {
+    /// Drain and upload new or changed egui textures (font atlas, images).
+    ///
+    /// Runs before swapchain acquisition so a skipped frame never drops an update.
+    fn apply_texture_uploads(&mut self, delta: &mut egui::TexturesDelta) {
+        for (id, image_deltas) in delta.set.drain() {
+            for image_delta in &image_deltas {
+                self.egui_renderer.update_texture(
+                    &self.gpu.device,
+                    &self.gpu.queue,
+                    id,
+                    image_delta,
+                );
+            }
+        }
+    }
+
+    /// Drain and free egui textures released this frame, whether or not it was presented.
+    fn apply_texture_frees(&mut self, delta: &mut egui::TexturesDelta) {
+        for id in delta.free.drain() {
+            self.egui_renderer.free_texture(&id);
+        }
+    }
+}
+
+/// Wall-clock read for window frame pacing, input debounce, and status toasts.
+///
+/// Never feeds simulation state; the headless studio uses a synthetic fixed-step clock.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "window frame pacing and input debounce need the wall clock"
+)]
+fn wall_now() -> Instant {
+    Instant::now()
 }
 
 struct StudioApp {
@@ -218,14 +268,15 @@ struct StudioApp {
     smoothed_fps: f32,
     smoothed_ms: f32,
     last_title_update: Instant,
+    /// Clock reading of the frame being built (wall clock, or synthetic when headless).
+    frame_now: Instant,
     shot_counter: u32,
     status_toast: Option<(String, Instant)>,
     init_error: Option<anyhow::Error>,
 }
 
 impl StudioApp {
-    fn new(cfg: StudioConfig) -> Self {
-        let now = Instant::now();
+    fn new(cfg: StudioConfig, now: Instant) -> Self {
         let last_space_mode = if cfg.initial_mode.tab() == StudioTab::Space {
             cfg.initial_mode
         } else {
@@ -270,9 +321,47 @@ impl StudioApp {
             smoothed_fps: 60.0,
             smoothed_ms: 16.0,
             last_title_update: now,
+            frame_now: now,
             shot_counter: 0,
             status_toast: None,
             init_error: None,
+        }
+    }
+
+    /// Build the simulation pipelines and egui renderer for a `width` x `height` target.
+    fn create_gfx(
+        &mut self,
+        gpu: GpuContext,
+        egui_ctx: egui::Context,
+        win: Option<WindowTarget>,
+        width: u32,
+        height: u32,
+        format: wgpu::TextureFormat,
+    ) -> StudioGfx {
+        if self.photon_scene.id.is_solar_system() {
+            self.photon_scene
+                .sync_solar_to_gpu(f64::from(width) / f64::from(height));
+        }
+        let bh_pipeline = BlackHolePipeline::new(&gpu, width, height, format);
+        let mut photon_pipeline = PhotonPipeline::new(
+            &gpu,
+            width,
+            height,
+            self.photon_settings.num_photons,
+            format,
+        );
+        photon_pipeline.upload_scene(&gpu, &self.photon_scene);
+        photon_pipeline.reset_accumulation();
+        let egui_renderer = EguiRenderer::new(&gpu.device, format, RendererOptions::default());
+        StudioGfx {
+            win,
+            width,
+            height,
+            gpu,
+            bh_pipeline,
+            photon_pipeline,
+            egui_ctx,
+            egui_renderer,
         }
     }
 
@@ -286,9 +375,7 @@ impl StudioApp {
     fn viewport_aspect(&self) -> f64 {
         self.gfx
             .as_ref()
-            .map(|g| {
-                f64::from(g.surface_config.width.max(1)) / f64::from(g.surface_config.height.max(1))
-            })
+            .map(|g| f64::from(g.width) / f64::from(g.height))
             .unwrap_or(16.0 / 9.0)
     }
 
@@ -388,14 +475,14 @@ impl StudioApp {
             }
         }
         if interactive {
-            self.photon_last_edit = Instant::now();
+            self.photon_last_edit = wall_now();
         }
     }
 
     fn cursor_to_world(&self, px: f64, py: f64) -> Option<[f32; 2]> {
         let gfx = self.gfx.as_ref()?;
-        let w = f64::from(gfx.surface_config.width.max(1));
-        let h = f64::from(gfx.surface_config.height.max(1));
+        let w = f64::from(gfx.width);
+        let h = f64::from(gfx.height);
         let aspect = (w / h) as f32;
         let half_h = self.photon_scene.view_half_height;
         let half_w = half_h * aspect;
@@ -433,8 +520,8 @@ impl StudioApp {
             self.mode.slug(),
             self.shot_counter
         ));
-        let w = gfx.surface_config.width.max(1);
-        let h = gfx.surface_config.height.max(1);
+        let w = gfx.width;
+        let h = gfx.height;
         let tex = gfx.gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("studio-shot-tex"),
             size: wgpu::Extent3d {
@@ -485,12 +572,12 @@ impl StudioApp {
             Ok(()) => {
                 let msg = format!("Saved {}", path.display());
                 log::info!("{msg}");
-                self.status_toast = Some((msg, Instant::now()));
+                self.status_toast = Some((msg, wall_now()));
             }
             Err(err) => {
                 let msg = format!("Screenshot failed: {err}");
                 log::error!("{msg}");
-                self.status_toast = Some((msg, Instant::now()));
+                self.status_toast = Some((msg, wall_now()));
             }
         }
     }
@@ -2319,7 +2406,7 @@ impl StudioApp {
             .show(&ctx, |ui| {
                 hint_frame.show(ui, |ui| {
                     if let Some((msg, t)) = &self.status_toast
-                        && t.elapsed() < Duration::from_secs(3)
+                        && self.frame_now.saturating_duration_since(*t) < Duration::from_secs(3)
                     {
                         ui.label(
                             RichText::new(msg)
@@ -2338,17 +2425,33 @@ impl StudioApp {
         actions
     }
 
-    fn render_frame(&mut self) {
-        if self.gfx.is_none() {
-            return;
-        }
+    /// Advance clocks, run the egui UI pass, and apply its actions for one frame.
+    ///
+    /// `now` is the frame's clock reading: the wall clock in the window, a synthetic
+    /// fixed-step clock in headless mode. Returns `None` before the GPU is initialized.
+    fn step_frame(
+        &mut self,
+        raw_input: egui::RawInput,
+        ppp: f32,
+        now: Instant,
+    ) -> Option<egui::FullOutput> {
+        let (w, h, accum_frames, ctx) = {
+            let gfx = self.gfx.as_ref()?;
+            (
+                gfx.width,
+                gfx.height,
+                gfx.photon_pipeline.accum_frames(),
+                gfx.egui_ctx.clone(),
+            )
+        };
 
-        let now = Instant::now();
-        let dt_sec = (now - self.last_frame_instant)
+        let dt_sec = now
+            .saturating_duration_since(self.last_frame_instant)
             .as_secs_f32()
             .clamp(0.0, 0.1);
         let dt_ms = dt_sec * 1000.0;
         self.last_frame_instant = now;
+        self.frame_now = now;
         if dt_ms > 0.05 && dt_ms < 2000.0 {
             self.smoothed_ms = self.smoothed_ms * 0.90 + dt_ms * 0.10;
             self.smoothed_fps = 1000.0 / self.smoothed_ms.max(0.1);
@@ -2366,22 +2469,12 @@ impl StudioApp {
         if self.mode == StudioMode::BlackHole3D
             && !self.bh_full_res
             && self.drag.is_none()
-            && self.bh_last_input.elapsed() >= Duration::from_millis(120)
+            && now.saturating_duration_since(self.bh_last_input) >= Duration::from_millis(120)
         {
             self.bh_full_res = true;
             self.bh_trace_dirty = true;
         }
 
-        let (w, h, ppp, accum_frames, raw_input) = {
-            let gfx = self.gfx.as_mut().expect("gfx checked");
-            let w = gfx.surface_config.width.max(1);
-            let h = gfx.surface_config.height.max(1);
-            let ppp = gfx.window.scale_factor() as f32;
-            let raw = gfx.egui_state.take_egui_input(&gfx.window);
-            (w, h, ppp, gfx.photon_pipeline.accum_frames(), raw)
-        };
-
-        let ctx = self.gfx.as_ref().expect("gfx").egui_ctx.clone();
         let mut ui_actions = UiActions::default();
         let full_output = ctx.run_ui(raw_input, |ui| {
             ui_actions = self.build_ui(ui, w, h, ppp, accum_frames);
@@ -2409,14 +2502,14 @@ impl StudioApp {
         if ui_actions.bh_trace_dirty {
             self.bh_trace_dirty = true;
             self.bh_full_res = false;
-            self.bh_last_input = Instant::now();
+            self.bh_last_input = now;
         }
         if ui_actions.bh_shade_dirty {
             self.bh_shade_dirty = true;
         }
         if ui_actions.solar_changed {
             self.sync_solar_scene(true, false);
-            self.photon_last_edit = Instant::now();
+            self.photon_last_edit = now;
         }
         if ui_actions.photon_reset_accum
             && let Some(gfx) = &mut self.gfx
@@ -2436,8 +2529,9 @@ impl StudioApp {
         }
 
         if matches!(self.mode, StudioMode::Photons(_)) {
-            let active_now =
-                self.drag.is_some() || self.photon_last_edit.elapsed() < Duration::from_millis(120);
+            let active_now = self.drag.is_some()
+                || now.saturating_duration_since(self.photon_last_edit)
+                    < Duration::from_millis(120);
             if self.photon_was_dragging
                 && !active_now
                 && let Some(gfx) = &mut self.gfx
@@ -2449,28 +2543,23 @@ impl StudioApp {
             self.photon_settings.interactive_drag = active_now;
         }
 
+        Some(full_output)
+    }
+
+    /// Encode the active simulation and the egui overlay into `view`.
+    ///
+    /// egui texture uploads for this frame must already be applied. Returns the command
+    /// buffers to submit, in order.
+    fn encode_frame(
+        &mut self,
+        view: &wgpu::TextureView,
+        shapes: Vec<egui::epaint::ClippedShape>,
+        pixels_per_point: f32,
+    ) -> Vec<wgpu::CommandBuffer> {
         let Some(gfx) = &mut self.gfx else {
-            return;
+            return Vec::new();
         };
-        gfx.egui_state
-            .handle_platform_output(&gfx.window, full_output.platform_output);
-
-        let frame = match gfx.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                gfx.surface.configure(&gfx.gpu.device, &gfx.surface_config);
-                self.bh_trace_dirty = true;
-                return;
-            }
-            wgpu::CurrentSurfaceTexture::Timeout
-            | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Validation => return,
-        };
-
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
+        let (w, h) = (gfx.width, gfx.height);
         let mut enc = gfx
             .gpu
             .device
@@ -2489,7 +2578,7 @@ impl StudioApp {
                 gfx.bh_pipeline.encode_frame(
                     &gfx.gpu,
                     &mut enc,
-                    &view,
+                    view,
                     FrameView {
                         camera: &self.camera,
                         params: &self.bh_params,
@@ -2508,12 +2597,12 @@ impl StudioApp {
                     && gfx.photon_pipeline.is_converged(MAX_CONVERGED_FRAMES);
                 if converged {
                     gfx.photon_pipeline
-                        .encode_present_only(&gfx.gpu, &mut enc, &view);
+                        .encode_present_only(&gfx.gpu, &mut enc, view);
                 } else {
                     gfx.photon_pipeline.encode_frame(
                         &gfx.gpu,
                         &mut enc,
-                        &view,
+                        view,
                         &self.photon_scene,
                         &self.photon_settings,
                         false,
@@ -2524,18 +2613,10 @@ impl StudioApp {
 
         let screen_desc = ScreenDescriptor {
             size_in_pixels: [w, h],
-            pixels_per_point: full_output.pixels_per_point,
+            pixels_per_point,
         };
-        for (id, deltas) in &full_output.textures_delta.set {
-            for delta in deltas {
-                gfx.egui_renderer
-                    .update_texture(&gfx.gpu.device, &gfx.gpu.queue, *id, delta);
-            }
-        }
-        let paint_jobs = gfx
-            .egui_ctx
-            .tessellate(full_output.shapes, full_output.pixels_per_point);
-        let extra_cmds = gfx.egui_renderer.update_buffers(
+        let paint_jobs = gfx.egui_ctx.tessellate(shapes, pixels_per_point);
+        let mut submits = gfx.egui_renderer.update_buffers(
             &gfx.gpu.device,
             &gfx.gpu.queue,
             &mut enc,
@@ -2547,7 +2628,7 @@ impl StudioApp {
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("studio-egui-pass"),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &view,
+                        view,
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
@@ -2564,22 +2645,84 @@ impl StudioApp {
             gfx.egui_renderer
                 .render(&mut rpass, &paint_jobs, &screen_desc);
         }
-        for id in &full_output.textures_delta.free {
-            gfx.egui_renderer.free_texture(id);
-        }
-
-        let mut submits = extra_cmds;
         submits.push(enc.finish());
+        submits
+    }
+
+    /// Run one interactive frame: UI, simulation, egui overlay, and swapchain present.
+    fn render_frame(&mut self) {
+        let now = wall_now();
+        let Some(win) = self.gfx.as_mut().and_then(|g| g.win.as_mut()) else {
+            return;
+        };
+        let ppp = win.window.scale_factor() as f32;
+        let raw_input = win.egui_state.take_egui_input(&win.window);
+
+        let Some(full_output) = self.step_frame(raw_input, ppp, now) else {
+            return;
+        };
+        let egui::FullOutput {
+            platform_output,
+            mut textures_delta,
+            shapes,
+            pixels_per_point,
+            ..
+        } = full_output;
+
+        let gfx = self
+            .gfx
+            .as_mut()
+            .expect("step_frame returns output only when gfx is initialized");
+
+        // Upload egui textures before acquiring the swapchain image: a lost, outdated, or
+        // occluded surface returns early below, and the font atlas or image updates in
+        // `textures_delta.set` would otherwise never reach the renderer.
+        gfx.apply_texture_uploads(&mut textures_delta);
+
+        let win = gfx
+            .win
+            .as_mut()
+            .expect("render_frame was entered with a window target");
+        win.egui_state
+            .handle_platform_output(&win.window, platform_output);
+        let frame = match win.surface.get_current_texture() {
+            wgpu::CurrentSurfaceTexture::Success(f)
+            | wgpu::CurrentSurfaceTexture::Suboptimal(f) => Some(f),
+            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
+                win.surface.configure(&gfx.gpu.device, &win.surface_config);
+                self.bh_trace_dirty = true;
+                None
+            }
+            wgpu::CurrentSurfaceTexture::Timeout
+            | wgpu::CurrentSurfaceTexture::Occluded
+            | wgpu::CurrentSurfaceTexture::Validation => None,
+        };
+        let Some(frame) = frame else {
+            gfx.apply_texture_frees(&mut textures_delta);
+            return;
+        };
+
+        let view = frame
+            .texture
+            .create_view(&wgpu::TextureViewDescriptor::default());
+        let submits = self.encode_frame(&view, shapes, pixels_per_point);
+        let gfx = self
+            .gfx
+            .as_mut()
+            .expect("gfx stays initialized for the whole frame");
         gfx.gpu.queue.submit(submits);
         gfx.gpu.queue.present(frame);
+        gfx.apply_texture_frees(&mut textures_delta);
 
-        if self.last_title_update.elapsed() >= Duration::from_millis(400) {
-            gfx.window.set_title(&format!(
+        if now.saturating_duration_since(self.last_title_update) >= Duration::from_millis(400)
+            && let Some(win) = &gfx.win
+        {
+            win.window.set_title(&format!(
                 "caustic · {} · {:.0} fps",
                 self.mode.display_name(),
                 self.smoothed_fps
             ));
-            self.last_title_update = Instant::now();
+            self.last_title_update = now;
         }
     }
 }
@@ -2652,16 +2795,6 @@ impl ApplicationHandler for StudioApp {
             };
             surface.configure(&gpu.device, &surface_config);
 
-            if self.photon_scene.id.is_solar_system() {
-                self.photon_scene
-                    .sync_solar_to_gpu(f64::from(w) / f64::from(h));
-            }
-            let bh_pipeline = BlackHolePipeline::new(&gpu, w, h, format);
-            let mut photon_pipeline =
-                PhotonPipeline::new(&gpu, w, h, self.photon_settings.num_photons, format);
-            photon_pipeline.upload_scene(&gpu, &self.photon_scene);
-            photon_pipeline.reset_accumulation();
-
             let egui_ctx = egui::Context::default();
             apply_minimal_theme(&egui_ctx);
             let egui_state = egui_winit::State::new(
@@ -2672,19 +2805,13 @@ impl ApplicationHandler for StudioApp {
                 None,
                 None,
             );
-            let egui_renderer = EguiRenderer::new(&gpu.device, format, RendererOptions::default());
-
-            Ok(StudioGfx {
+            let win = WindowTarget {
                 window,
                 surface,
                 surface_config,
-                gpu,
-                bh_pipeline,
-                photon_pipeline,
-                egui_ctx,
                 egui_state,
-                egui_renderer,
-            })
+            };
+            Ok(self.create_gfx(gpu, egui_ctx, Some(win), w, h, format))
         })();
 
         match init_res {
@@ -2705,8 +2832,10 @@ impl ApplicationHandler for StudioApp {
         let mut ui_consumed = false;
         let mut ui_wants_pointer = false;
         let mut ui_wants_keyboard = false;
-        if let Some(gfx) = &mut self.gfx {
-            let resp = gfx.egui_state.on_window_event(&gfx.window, &event);
+        if let Some(gfx) = &mut self.gfx
+            && let Some(win) = &mut gfx.win
+        {
+            let resp = win.egui_state.on_window_event(&win.window, &event);
             ui_consumed = resp.consumed;
             ui_wants_pointer =
                 gfx.egui_ctx.egui_wants_pointer_input() || gfx.egui_ctx.is_pointer_over_egui();
@@ -2719,12 +2848,15 @@ impl ApplicationHandler for StudioApp {
             WindowEvent::Resized(new_size) => {
                 let mut resized_solar = false;
                 if let Some(gfx) = &mut self.gfx
+                    && let Some(win) = &mut gfx.win
                     && new_size.width > 0
                     && new_size.height > 0
                 {
-                    gfx.surface_config.width = new_size.width;
-                    gfx.surface_config.height = new_size.height;
-                    gfx.surface.configure(&gfx.gpu.device, &gfx.surface_config);
+                    gfx.width = new_size.width;
+                    gfx.height = new_size.height;
+                    win.surface_config.width = new_size.width;
+                    win.surface_config.height = new_size.height;
+                    win.surface.configure(&gfx.gpu.device, &win.surface_config);
                     self.bh_trace_dirty = true;
                     self.bh_full_res = true;
                     resized_solar = self.photon_scene.id.is_solar_system();
@@ -2754,8 +2886,8 @@ impl ApplicationHandler for StudioApp {
                             && let Some(gfx) = &self.gfx
                             && let Some(sf) = &self.photon_scene.last_solar_frame
                         {
-                            let w = f64::from(gfx.surface_config.width.max(1));
-                            let h = f64::from(gfx.surface_config.height.max(1));
+                            let w = f64::from(gfx.width);
+                            let h = f64::from(gfx.height);
                             let aspect = w / h;
                             let inv_s = 1.0 / sf.view_half_height_au.max(1e-9);
 
@@ -2805,7 +2937,7 @@ impl ApplicationHandler for StudioApp {
                         } else if let Some(idx) = clicked_body {
                             self.photon_scene.solar.set_focus(SolarFocus::Body(idx));
                             self.sync_solar_scene(true, false);
-                            self.photon_last_edit = Instant::now();
+                            self.photon_last_edit = wall_now();
                         } else {
                             self.drag = Some(CanvasDrag::SolarPan);
                         }
@@ -2819,8 +2951,7 @@ impl ApplicationHandler for StudioApp {
                                 .gfx
                                 .as_ref()
                                 .map(|g| {
-                                    (2.0 * self.photon_scene.view_half_height)
-                                        / (g.surface_config.height.max(1) as f32)
+                                    (2.0 * self.photon_scene.view_half_height) / (g.height as f32)
                                 })
                                 .unwrap_or(0.015);
                             let pick_r = px_world * 18.0;
@@ -2888,27 +3019,27 @@ impl ApplicationHandler for StudioApp {
                                 .clamp(0.01, std::f64::consts::PI - 0.01);
                             self.bh_trace_dirty = true;
                             self.bh_full_res = false;
-                            self.bh_last_input = Instant::now();
+                            self.bh_last_input = wall_now();
                         }
                     }
                     CanvasDrag::SolarPan => {
                         if let Some((px, py)) = prev
                             && let Some(gfx) = &self.gfx
                         {
-                            let h = f64::from(gfx.surface_config.height.max(1));
+                            let h = f64::from(gfx.height);
                             let au_per_px = (2.0 * self.photon_scene.solar.view_half_height_au) / h;
                             self.photon_scene.solar.pan_offset_au[0] -=
                                 (position.x - px) * au_per_px;
                             self.photon_scene.solar.pan_offset_au[1] +=
                                 (position.y - py) * au_per_px;
                             self.sync_solar_scene(true, false);
-                            self.photon_last_edit = Instant::now();
+                            self.photon_last_edit = wall_now();
                         }
                     }
                     CanvasDrag::SolarCompanion => {
                         if let Some(gfx) = &self.gfx {
-                            let w = f64::from(gfx.surface_config.width.max(1));
-                            let h = f64::from(gfx.surface_config.height.max(1));
+                            let w = f64::from(gfx.width);
+                            let h = f64::from(gfx.height);
                             let aspect = w / h;
                             let half_h = self.photon_scene.solar.view_half_height_au;
                             let c = self.photon_scene.solar.view_center_au();
@@ -2917,13 +3048,13 @@ impl ApplicationHandler for StudioApp {
                             let pos_au = [c[0] + nx * half_h * aspect, c[1] + ny * half_h];
                             self.photon_scene.solar.set_companion_pos_au(pos_au);
                             self.sync_solar_scene(true, false);
-                            self.photon_last_edit = Instant::now();
+                            self.photon_last_edit = wall_now();
                         }
                     }
                     CanvasDrag::SolarBlackHole => {
                         if let Some(gfx) = &self.gfx {
-                            let w = f64::from(gfx.surface_config.width.max(1));
-                            let h = f64::from(gfx.surface_config.height.max(1));
+                            let w = f64::from(gfx.width);
+                            let h = f64::from(gfx.height);
                             let aspect = w / h;
                             let half_h = self.photon_scene.solar.view_half_height_au;
                             let c = self.photon_scene.solar.view_center_au();
@@ -2932,7 +3063,7 @@ impl ApplicationHandler for StudioApp {
                             self.photon_scene.solar.black_hole.pos_au =
                                 [c[0] + nx * half_h * aspect, c[1] + ny * half_h];
                             self.sync_solar_scene(true, false);
-                            self.photon_last_edit = Instant::now();
+                            self.photon_last_edit = wall_now();
                         }
                     }
                     CanvasDrag::EmitterMove { idx } => {
@@ -3015,7 +3146,7 @@ impl ApplicationHandler for StudioApp {
                             (self.camera.radius * factor).clamp(min_r, MAX_CAMERA_RADIUS);
                         self.bh_trace_dirty = true;
                         self.bh_full_res = false;
-                        self.bh_last_input = Instant::now();
+                        self.bh_last_input = wall_now();
                     }
                     StudioMode::Photons(PhotonSceneId::SolarSystem) => {
                         let (z_min, z_max) = self.photon_scene.solar.zoom_bounds();
@@ -3024,7 +3155,7 @@ impl ApplicationHandler for StudioApp {
                             (self.photon_scene.solar.view_half_height_au * factor)
                                 .clamp(z_min, z_max);
                         self.sync_solar_scene(true, false);
-                        self.photon_last_edit = Instant::now();
+                        self.photon_last_edit = wall_now();
                     }
                     StudioMode::Photons(_) => {
                         self.photon_scene.view_half_height = (self.photon_scene.view_half_height
@@ -3049,8 +3180,8 @@ impl ApplicationHandler for StudioApp {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         event_loop.set_control_flow(ControlFlow::Poll);
-        if let Some(gfx) = &self.gfx {
-            gfx.window.request_redraw();
+        if let Some(win) = self.gfx.as_ref().and_then(|g| g.win.as_ref()) {
+            win.window.request_redraw();
         }
     }
 }
@@ -3230,7 +3361,7 @@ fn labeled_slider(
 /// Launch the unified minimal interactive `caustic` studio window.
 pub fn run_studio(cfg: StudioConfig) -> Result<()> {
     let event_loop = EventLoop::new().context("create winit event loop")?;
-    let mut app = StudioApp::new(cfg);
+    let mut app = StudioApp::new(cfg, wall_now());
     event_loop
         .run_app(&mut app)
         .context("run winit event loop")?;

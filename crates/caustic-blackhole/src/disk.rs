@@ -30,19 +30,23 @@ pub fn page_thorne_flux(r: f64, a: f64) -> f64 {
         let s3 = 3.0_f64.sqrt();
         let num = (x - s3) * (x0 + s3);
         let den = (x + s3) * (x0 - s3);
-        (x - x0) - 0.5 * s3 * (num / den).ln()
+        (x - x0) - 0.5 * s3 * libm::log(num / den)
     } else {
-        let theta = a.clamp(-0.999999, 0.999999).acos() / 3.0;
-        let x1 = 2.0 * (theta - std::f64::consts::FRAC_PI_3).cos();
-        let x2 = 2.0 * (theta + std::f64::consts::FRAC_PI_3).cos();
-        let x3 = -2.0 * theta.cos();
+        let theta = libm::acos(a.clamp(-0.999999, 0.999999)) / 3.0;
+        let x1 = 2.0 * libm::cos(theta - std::f64::consts::FRAC_PI_3);
+        let x2 = 2.0 * libm::cos(theta + std::f64::consts::FRAC_PI_3);
+        let x3 = -2.0 * libm::cos(theta);
 
         let term = |xi: f64, xj: f64, xk: f64| -> f64 {
             let coeff = 3.0 * (xi - a) * (xi - a) / (xi * (xi - xj) * (xi - xk));
-            coeff * ((x - xi) / (x0 - xi)).abs().ln()
+            coeff * libm::log(((x - xi) / (x0 - xi)).abs())
         };
 
-        (x - x0) - 1.5 * a * (x / x0).ln() - term(x1, x2, x3) - term(x2, x1, x3) - term(x3, x1, x2)
+        (x - x0)
+            - 1.5 * a * libm::log(x / x0)
+            - term(x1, x2, x3)
+            - term(x2, x1, x3)
+            - term(x3, x1, x2)
     };
 
     (1.5 * bracket / denom).max(0.0)
@@ -70,7 +74,7 @@ pub fn build_disk_temp_lut(a: f64, r_out: f64) -> Vec<f32> {
     }
 
     raw.into_iter()
-        .map(|f| (f / f_max).powf(0.25) as f32)
+        .map(|f| libm::pow(f / f_max, 0.25) as f32)
         .collect()
 }
 

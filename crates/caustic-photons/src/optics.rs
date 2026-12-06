@@ -53,8 +53,8 @@ pub fn planck_radiance_nm(lambda_nm: f64, temp_k: f64) -> f64 {
     let t = temp_k.clamp(1200.0, 40_000.0);
     let x = C2_NM_K / (lam * t);
     let inv_lam = 550.0 / lam;
-    let p5 = inv_lam.powi(5);
-    p5 / (x.exp_m1().max(1e-12))
+    let p5 = libm::pow(inv_lam, 5.0);
+    p5 / (libm::expm1(x).max(1e-12))
 }
 
 /// Normalized Planck spectral weight over `[380, 780] nm` (mean value `~1.0` across the visible band).
@@ -78,7 +78,7 @@ mod tests {
         // Rayleigh 1 / lambda^4 scaling: 450 nm vs 650 nm must equal (650/450)^4.
         let s_blue = rayleigh_sigma(450.0, 1.0);
         let s_red = rayleigh_sigma(650.0, 1.0);
-        let expected_ratio = (650.0_f64 / 450.0).powi(4);
+        let expected_ratio = libm::pow(650.0_f64 / 450.0, 4.0);
         assert!(
             ((s_blue / s_red) - expected_ratio).abs() < 1e-12,
             "Rayleigh ratio mismatch: got {}, expected {}",
@@ -114,20 +114,20 @@ mod tests {
         assert!((refr0.unwrap() - DVec2::new(0.0, -1.0)).length() < 1e-12);
 
         // 2. Brewster's angle: tan(theta_B) = n2 / n1 => R_p = 0, R = 0.5 * R_s
-        let theta_b = (n2 / n1).atan();
-        let dir_b = DVec2::new(theta_b.sin(), -theta_b.cos());
+        let theta_b = libm::atan(n2 / n1);
+        let dir_b = DVec2::new(libm::sin(theta_b), -libm::cos(theta_b));
         let (rb, refr_b) = fresnel_snell(dir_b, normal, n1, n2);
         let refr_b = refr_b.unwrap();
         let sin_t = refr_b.x;
-        assert!((n1 * theta_b.sin() - n2 * sin_t).abs() < 1e-12);
+        assert!((n1 * libm::sin(theta_b) - n2 * sin_t).abs() < 1e-12);
         let cos_t = -refr_b.y;
-        let rs_b = (n1 * theta_b.cos() - n2 * cos_t) / (n1 * theta_b.cos() + n2 * cos_t);
+        let rs_b = (n1 * libm::cos(theta_b) - n2 * cos_t) / (n1 * libm::cos(theta_b) + n2 * cos_t);
         assert!((rb - 0.5 * rs_b * rs_b).abs() < 1e-12);
 
         // 3. Total internal reflection from glass -> air above critical angle arcsin(1/1.5)
-        let theta_c = (n1 / n2).asin();
+        let theta_c = libm::asin(n1 / n2);
         let theta_tir = theta_c + 0.05;
-        let dir_tir = DVec2::new(theta_tir.sin(), -theta_tir.cos());
+        let dir_tir = DVec2::new(libm::sin(theta_tir), -libm::cos(theta_tir));
         let (r_tir, refr_tir) = fresnel_snell(dir_tir, normal, n2, n1);
         assert_eq!(r_tir, 1.0);
         assert!(refr_tir.is_none());
@@ -142,25 +142,25 @@ mod tests {
         let b = 0.032;
 
         // Outward normals of left and right faces of a symmetric apex-up equilateral prism:
-        let n_left = DVec2::new(-(alpha * 0.5).cos(), (alpha * 0.5).sin());
-        let n_right = DVec2::new((alpha * 0.5).cos(), (alpha * 0.5).sin());
+        let n_left = DVec2::new(-libm::cos(alpha * 0.5), libm::sin(alpha * 0.5));
+        let n_right = DVec2::new(libm::cos(alpha * 0.5), libm::sin(alpha * 0.5));
 
         let mut prev_dev = 0.0_f64;
         for lam in [650.0_f64, 532.0, 420.0] {
             let n = cauchy_ior(lam, a, b);
             // Symmetric minimum-deviation incidence angle: sin(theta_i) = n * sin(alpha / 2)
-            let theta_i = (n * (0.5 * alpha).sin()).asin();
+            let theta_i = libm::asin(n * libm::sin(0.5 * alpha));
             // Ray enters left face at angle theta_i to -n_left:
-            let in_angle = (-n_left).y.atan2((-n_left).x) + theta_i;
-            let dir_in = DVec2::new(in_angle.cos(), in_angle.sin());
+            let in_angle = libm::atan2((-n_left).y, (-n_left).x) + theta_i;
+            let dir_in = DVec2::new(libm::cos(in_angle), libm::sin(in_angle));
             let (_, dir_glass) = fresnel_snell(dir_in, n_left, 1.0, n);
             let dir_glass = dir_glass.expect("enters prism");
             // Inside prism, ray hits right face from inside (normal pointing into glass is -n_right):
             let (_, dir_out) = fresnel_snell(dir_glass, -n_right, n, 1.0);
             let dir_out = dir_out.expect("exits prism");
 
-            let got_dev = dir_in.dot(dir_out).clamp(-1.0, 1.0).acos();
-            let exact_dev = 2.0 * (n * (0.5 * alpha).sin()).asin() - alpha;
+            let got_dev = libm::acos(dir_in.dot(dir_out).clamp(-1.0, 1.0));
+            let exact_dev = 2.0 * libm::asin(n * libm::sin(0.5 * alpha)) - alpha;
             assert!(
                 (got_dev - exact_dev).abs() < 1e-10,
                 "prism deviation at {lam}nm: got={got_dev}, exact={exact_dev}"

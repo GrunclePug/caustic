@@ -132,7 +132,7 @@ fn verify_view(
                     )
                     .normalize();
                     let cos_ang = gd.dot(cr.escape_dir_ks).clamp(-1.0, 1.0);
-                    let ang = cos_ang.acos();
+                    let ang = libm::acos(cos_ang);
                     max_dir_err = max_dir_err.max(ang);
                 }
                 RayStatus::Captured | RayStatus::BudgetExhausted => {}

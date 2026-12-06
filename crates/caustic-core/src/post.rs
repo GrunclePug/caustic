@@ -1,7 +1,7 @@
 //! Pass 3: Exposure, AgX filmic tone mapping, debug overlays, and headless PNG export.
 
 use std::fs::File;
-use std::io::BufWriter;
+use std::io::Write as _;
 use std::path::Path;
 
 use anyhow::{Context, Result};
@@ -34,6 +34,13 @@ pub struct PostUniforms {
     pub dims: [u32; 4],
 }
 
+// Layout must match the WGSL struct byte for byte.
+const _: () = {
+    assert!(std::mem::size_of::<PostUniforms>() == 32);
+    assert!(std::mem::offset_of!(PostUniforms, params) == 0);
+    assert!(std::mem::offset_of!(PostUniforms, dims) == 16);
+};
+
 /// GPU uniform block for shared `caustic-core/src/shaders/post_agx.wgsl` (`struct AgxUniforms`).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -41,6 +48,12 @@ pub struct AgxUniforms {
     /// x = exposure multiplier, yzw = reserved.
     pub params: [f32; 4],
 }
+
+// Layout must match the WGSL struct byte for byte.
+const _: () = {
+    assert!(std::mem::size_of::<AgxUniforms>() == 16);
+    assert!(std::mem::offset_of!(AgxUniforms, params) == 0);
+};
 
 /// Reusable AgX tone-mapping fullscreen pass for any simulation producing a linear HDR texture.
 pub struct AgxPresentPass {
@@ -209,26 +222,44 @@ impl AgxPresentPass {
     }
 }
 
-/// Write an RGBA8 image buffer to a PNG file atomically via a temporary sibling file.
+/// Write an RGBA8 image buffer to a PNG file atomically.
+///
+/// Encodes into a unique temporary sibling file, syncs it, renames it over `path`, and
+/// syncs the parent directory, so a crash never leaves a half-written PNG behind.
 pub fn write_rgba8_png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> Result<()> {
-    if let Some(parent) = path.parent()
-        && !parent.as_os_str().is_empty()
+    let mut png_bytes = Vec::new();
     {
-        std::fs::create_dir_all(parent)
-            .with_context(|| format!("create directory {}", parent.display()))?;
-    }
-    let tmp_path = path.with_extension("png.tmp");
-    {
-        let file =
-            File::create(&tmp_path).with_context(|| format!("create {}", tmp_path.display()))?;
-        let mut encoder = png::Encoder::new(BufWriter::new(file), width, height);
+        let mut encoder = png::Encoder::new(&mut png_bytes, width, height);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().context("write PNG header")?;
         writer.write_image_data(rgba).context("write PNG data")?;
     }
-    std::fs::rename(&tmp_path, path)
-        .with_context(|| format!("rename {} -> {}", tmp_path.display(), path.display()))?;
+    write_atomic(path, &png_bytes)
+}
+
+/// Atomically replace `path` with `bytes` (unique temp sibling, `sync_all`, rename,
+/// parent directory sync). Creates missing parent directories.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("create directory {}", parent.display()))?;
+    let tmp = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("create temporary file in {}", parent.display()))?;
+    tmp.as_file()
+        .write_all(bytes)
+        .with_context(|| format!("write {}", tmp.path().display()))?;
+    tmp.as_file()
+        .sync_all()
+        .with_context(|| format!("sync {}", tmp.path().display()))?;
+    tmp.persist(path)
+        .with_context(|| format!("rename temporary file to {}", path.display()))?;
+    File::open(parent)
+        .and_then(|dir| dir.sync_all())
+        .with_context(|| format!("sync directory {}", parent.display()))?;
     Ok(())
 }
 
@@ -302,4 +333,27 @@ pub fn readback_rgba8_texture(
     drop(mapped);
     staging.unmap();
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn write_atomic_replaces_file_without_leftovers() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("nested").join("out.png");
+        write_rgba8_png(&path, 2, 1, &[255, 0, 0, 255, 0, 255, 0, 255]).unwrap();
+        let first = std::fs::read(&path).unwrap();
+        assert!(first.starts_with(b"\x89PNG"));
+
+        write_atomic(&path, b"second").unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+
+        let entries: Vec<_> = std::fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("out.png")]);
+    }
 }
